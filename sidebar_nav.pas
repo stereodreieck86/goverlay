@@ -776,6 +776,8 @@ begin
       FForm.SetControlTreeEnabled(FForm.extrasTabSheet,        AEnabled);
       if Assigned(FForm.benchmarksTabSheet) then
         FForm.SetControlTreeEnabled(FForm.benchmarksTabSheet,  AEnabled);
+      if Assigned(FForm.FMangoNextTabSheet) then
+        FForm.SetControlTreeEnabled(FForm.FMangoNextTabSheet,  AEnabled);
     end;
     1:
     begin
@@ -839,7 +841,8 @@ begin
   P := FForm.goverlayPageControl.ActivePage;
   if (P = FForm.presetTabSheet) or (P = FForm.visualTabSheet) or
      (P = FForm.performanceTabSheet) or (P = FForm.metricsTabSheet) or
-     (P = FForm.extrasTabSheet) or (P = FForm.benchmarksTabSheet) then
+     (P = FForm.extrasTabSheet) or (P = FForm.benchmarksTabSheet) or
+     (Assigned(FForm.FMangoNextTabSheet) and (P = FForm.FMangoNextTabSheet)) then
     Result := 0
   else if (P = FForm.reshadeTabSheet) or (P = FForm.vkbasaltTabsheet) or (P = FForm.vksumiTabSheet) then
     Result := 1
@@ -1687,6 +1690,7 @@ begin
   FForm.ReflowOptiScalerTabNew(ContentW);
   FForm.ReflowVkBasaltTab(ContentW);
   FForm.ReflowVkSumiTab(ContentW);
+  FForm.ReflowNextTab(ContentW, FForm.ClientHeight);
   if FForm.FGamesLoaded then
     FForm.ReflowGamesGrid;
 

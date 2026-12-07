@@ -143,7 +143,8 @@ begin
       FileContent.LoadFromFile(ConfigFile);
       for i := 0 to FileContent.Count - 1 do
       begin
-        if Trim(FileContent[i]) = 'MANGOHUD=1' then
+        if (Trim(FileContent[i]) = 'MANGOHUD=1') or
+           (Trim(FileContent[i]) = 'MANGOHUD_NEXT=1') then
         begin
           Result := True;
           Break;

@@ -57,7 +57,7 @@ type
 implementation
 
 uses
-  lossless_scaling_tab;
+  lossless_scaling_tab, mangohud_next_detect;
 
 constructor THomeTabHelper.Create(AForm: Tgoverlayform);
 begin
@@ -421,6 +421,8 @@ begin
     tweakstabsheet.TabVisible    := False;
     if Assigned(launchArgsTabSheet) then
       launchArgsTabSheet.TabVisible := False;
+    if Assigned(FMangoNextTabSheet) then
+      FMangoNextTabSheet.TabVisible := False;
     gamesTabSheet.TabVisible     := False;
     FHomeTabSheet.TabVisible     := True;
     goverlayPageControl.ActivePage := FHomeTabSheet;
@@ -458,6 +460,7 @@ var
   VkNemuOK, VkNemuSystem: Boolean;
   MangoVer, VkVer, OptiVer, DlssVer, SumiVer, LsfgVer, LsfgRemoteVer, MakoVer, MakoRemoteVer, AfmfVer, AfmfRemoteVer, HelixSrVer: string;
   ReShadeVer, DlssNrVer, VkNemuVer: string;
+  NextInfo: TMangoNextInstallInfo;
 
   procedure SetModuleStatus(AIndex: Integer; AInstalled, AIsSystem: Boolean; const AVersion: string);
   var
@@ -510,12 +513,32 @@ begin
 
     Missing := FForm.GetCachedMissingDeps;
 
-    // 0. MangoHud
+    // 0. MangoHud (Classic + MangoHud-next)
     MangoOK := (Missing.IndexOf(DEP_MANGOHUD) < 0) and
                (Missing.IndexOf(DEP_MANGOHUD_RUNTIME) < 0);
     MangoSystem := MangoOK and not FileExists(LocalBin + 'mangohud');
     MangoVer := Self.GetMangoHudVersion;
+    NextInfo := DetectMangoHudNext(False, False);
+    if NextInfo.NextInstalled then
+    begin
+      if not MangoOK then
+      begin
+        MangoOK := True;
+        MangoSystem := Pos('/usr/', NextInfo.NextBinPath) = 1;
+        MangoVer := 'next ' + NextInfo.NextVersion;
+      end
+      else if NextInfo.NextVersion <> '' then
+        MangoVer := MangoVer + ' + next ' + NextInfo.NextVersion;
+    end;
     SetModuleStatus(0, MangoOK, MangoSystem, MangoVer);
+    if NextInfo.NextInstalled and Assigned(FHomeModDots[0]) then
+    begin
+      FHomeModDots[0].Hint := FHomeModDots[0].Hint +
+        ' | MangoHud-next: ' + NextInfo.NextBinPath +
+        IfThen(NextInfo.NextLayersComplete, ' (layers OK)', ' (layers incomplete)');
+      if Assigned(FHomeModVerLbls[0]) then
+        FHomeModVerLbls[0].Hint := FHomeModDots[0].Hint;
+    end;
 
     // 1. vkBasalt
     VkSystem := FileExists('/usr/share/vulkan/implicit_layer.d/vkBasalt.json') or

@@ -349,10 +349,13 @@ implementation
 
 {$IFDEF UNIX}
 uses
-  BaseUnix;
+  BaseUnix, mangohud_next_activation;
 
 function libc_realpath(path: PChar; resolved: PChar): PChar; cdecl; external 'c' name 'realpath';
 procedure libc_free(p: Pointer); cdecl; external 'c' name 'free';
+{$ELSE}
+uses
+  mangohud_next_activation;
 {$ENDIF}
 
 function ExtractGpuMarketName(const ARawLspci: string): string;
@@ -2985,6 +2988,9 @@ begin
     FlatpakMangoHudFile := FlatpakSteamConfigDir + '/MangoHud.conf';
     if DirectoryExists(GetUserDir + '.var') then
       ApplyToFile(FlatpakMangoHudFile);
+
+    // Mirror blacklist to MangoHud.yml when MangoHud-next config exists
+    SyncBlacklistToMangoHudYaml(Source, '', False);
   finally
     BlacklistLines.Free;
   end;

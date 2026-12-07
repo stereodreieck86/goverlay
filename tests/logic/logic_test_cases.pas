@@ -323,10 +323,25 @@ type
     procedure TestSystemFolderCandidatesIgnoredInPathMatch;
   end;
 
+  TMangoHudNextLogicTests = class(TTestCase)
+  published
+    procedure TestYamlAstAndLosslessRoundTrip;
+    procedure TestYamlValidationAndDiagnostics;
+    procedure TestYamlAtomicWriteRollbackAndTraversalProtection;
+    procedure TestDBusJsonParsingAndMockHook;
+    procedure TestMutualExclusiveGlobalActivationAndSystemdRepair;
+    procedure TestExecCellStaticNonExecutionGuarantee;
+    procedure TestNextPresetsBenchmarkAndProfilesCrud;
+    procedure TestIconCatalogCoverage;
+    procedure TestNewYamlOptionsWrapAliasesHotkeysCsvFilter;
+    procedure TestSensorCatalogTsvAndUnverifiedOptIn;
+  end;
+
 implementation
 
 uses
-  themeunit, configfile, configkeys, test_isolation, overlay_config, overlay_utils, configmanager, IniFiles, optiscaler_update, apputils, bgmod_resources, Process, BaseUnix, systemdetector, mangohud_ui, lossless_scaling_tab, Graphics, FileUtil, constants, game_discovery, tzguard;
+  themeunit, configfile, configkeys, test_isolation, overlay_config, overlay_utils, configmanager, IniFiles, optiscaler_update, apputils, bgmod_resources, Process, BaseUnix, systemdetector, mangohud_ui, lossless_scaling_tab, Graphics, FileUtil, constants, game_discovery, tzguard,
+  mangohud_next_detect, mangohud_next_yaml, mangohud_next_dbus, mangohud_next_metrics, mangohud_next_activation, mangohud_next_presets;
 
 procedure TDriverPreferenceTests.TestRoundTrip;
 begin
@@ -9729,6 +9744,786 @@ begin
   AssertTrue('reason mentions safe skip: ' + Reason, Pos('safe skip', Reason) > 0);
 end;
 
+{ TMangoHudNextLogicTests }
+
+var
+  GNextDBusHookLastMethod: string;
+  GNextDBusHookLastArg0: string;
+  GNextDBusHookLastArg1: string;
+  GNextDBusHookFailMode: Boolean;
+  GNextSystemctlCalls: string;
+
+function MockNextDBusHook(const AMethod: string; const AArgs: array of string;
+  out AOutPayload: string; out AErrMsg: string): Boolean;
+begin
+  GNextDBusHookLastMethod := AMethod;
+  if Length(AArgs) > 0 then GNextDBusHookLastArg0 := AArgs[0] else GNextDBusHookLastArg0 := '';
+  if Length(AArgs) > 1 then GNextDBusHookLastArg1 := AArgs[1] else GNextDBusHookLastArg1 := '';
+  AErrMsg := '';
+  if GNextDBusHookFailMode then
+  begin
+    AErrMsg := 'mock dbus timeout/error';
+    Exit(False);
+  end;
+  if AMethod = 'get_system' then
+  begin
+    AOutPayload :=
+      '{"system":{' +
+      '"GPU0":{"polling":true,"metrics":{' +
+        '"NAME":{"value":"AMD Radeon RX 580 Series"},' +
+        '"LOAD":{"value":42,"unit":"%"},' +
+        '"TEMP":{"value":51,"unit":"°C"},' +
+        '"FAN_SPEED":{"value":0,"unit":"RPM"},' +
+        '"VRAM_TEMP":{"value":null}' +
+      '}},' +
+      '"GPU1":{"polling":false,"metrics":{' +
+        '"NAME":{"value":"AMD Radeon Graphics"},' +
+        '"LOAD":{"value":null}' +
+      '}},' +
+      '"CPU":{"metrics":{"LOAD":{"value":18,"unit":"%"},"TEMP":{"value":49,"unit":"°C"}}},' +
+      '"CPU0":{"metrics":{"LOAD":{"value":22,"unit":"%"},"FREQ":{"value":3200,"unit":"MHz"}}},' +
+      '"RAM":{"metrics":{"USED":{"value":12.4,"unit":"GiB"},"TOTAL":{"value":32.0,"unit":"GiB"},"TEMP":{"value":null}}},' +
+      '"HW_STATS":{"metrics":{"PAUSED":{"value":"false"},"DURATION":{"value":12.5,"unit":"s"}}},' +
+      '"SENSORS":{"metrics":{"hwmon:it8628/temp1":{"value":36.0,"unit":"C","status":"UNVERIFIED","scale":1.0}}}' +
+      '}}';
+    Exit(True);
+  end
+  else if AMethod = 'get_clients' then
+  begin
+    AOutPayload :=
+      '{"clients":[{' +
+      '"pid":12345,' +
+      '"metrics":{' +
+        '"CLIENT_EXE":{"value":"ClassifiedFrance44.exe"},' +
+        '"ENGINE_NAME":{"value":"DXVK"},' +
+        '"WINE_VERSION":{"value":"Proton Experimental"},' +
+        '"FPS":{"value":118.4,"unit":"FPS"},' +
+        '"FRAMETIME":{"value":8.44,"unit":"ms"}' +
+      '},' +
+      '"gpus":{"GPU0":{"PROCESS_LOAD":{"value":87,"unit":"%"},"PROCESS_VRAM_USED":{"value":4.2,"unit":"GiB"}}}' +
+      '}]}';
+    Exit(True);
+  end
+  else if AMethod = 'get_stats_state' then
+  begin
+    AOutPayload :=
+      '{"hud_position":"top-right",' +
+      '"hardware":{"paused":false,"duration_s":15.2,"total_samples":30,"active_sensors":3,' +
+        '"csv_enabled":true,"csv_active":true,"csv_path":"/tmp/hw.csv","csv_rows":12},' +
+      '"benchmark":{"enabled":true,"paused":true,"frame_csv_enabled":true,"clients":[{' +
+        '"pid":12345,"app_name":"vkcube","focused":true,"paused":true,"frames":1200,"duration_s":10.0,' +
+        '"fps_avg":120.0,"fps_min":95.0,"fps_max":144.0,"fps_1_low":101.2,"fps_01_low":96.4,' +
+        '"frame_csv_active":true,"frame_csv_path":"/tmp/frame.csv","csv_rows":1200' +
+      '}]}}';
+    Exit(True);
+  end
+  else if (AMethod = 'toggle_hud') or (AMethod = 'toggle_pause_stats') or
+          (AMethod = 'reload_cfg') or (AMethod = 'start_logging') or
+          (AMethod = 'stop_logging') or (AMethod = 'toggle_logging') then
+  begin
+    AOutPayload := 'true';
+    Exit(True);
+  end
+  else if AMethod = 'toggle_hud_position' then
+  begin
+    AOutPayload := 'bottom-right';
+    Exit(True);
+  end
+  else if (AMethod = 'hide_hud') or (AMethod = 'set_option') or
+          (AMethod = 'reset_stats') or (AMethod = 'reset_sensor_metrics') or
+          (AMethod = 'reset_fps_metrics') or (AMethod = 'pause_stats') or
+          (AMethod = 'resume_stats') or (AMethod = 'pause_sensor_stats') or
+          (AMethod = 'pause_benchmark') then
+  begin
+    AOutPayload := '';
+    Exit(True);
+  end;
+  AErrMsg := 'unknown method ' + AMethod;
+  Result := False;
+end;
+
+function MockSystemctlHook(const AArgs: array of string;
+  out AOutput: string; out AExitCode: Integer): Boolean;
+var
+  i: Integer;
+  Line: string;
+begin
+  Line := '';
+  for i := Low(AArgs) to High(AArgs) do
+  begin
+    if i > Low(AArgs) then Line := Line + ' ';
+    Line := Line + AArgs[i];
+  end;
+  GNextSystemctlCalls := GNextSystemctlCalls + Line + LineEnding;
+  AOutput := 'ok';
+  AExitCode := 0;
+  Result := True;
+end;
+
+procedure TMangoHudNextLogicTests.TestYamlAstAndLosslessRoundTrip;
+var
+  SrcYaml, Emitted, Emitted2: string;
+  Cfg, Cfg2: TMangoHudNextConfig;
+  Errs: TStringList;
+  Win: TMangoNextWindow;
+  SubTblCell: TMangoNextCell;
+begin
+  SrcYaml :=
+    '# Top comment preserved' + LineEnding +
+    'options:' + LineEnding +
+    '  font_size: 20' + LineEnding +
+    '  fps_limit: 144' + LineEnding +
+    '  unknown_future_option: 42' + LineEnding +
+    'hud:' + LineEnding +
+    '  windows:' + LineEnding +
+    '    - background: false' + LineEnding +
+    '      position: [24, 24]' + LineEnding +
+    '      table:' + LineEnding +
+    '        cols: 3' + LineEnding +
+    '        padding: 6' + LineEnding +
+    '        rows:' + LineEnding +
+    '          - - text: "GPU"' + LineEnding +
+    '              color: "2e9762"' + LineEnding +
+    '              background_color: "141820B8"' + LineEnding +
+    '            - value: [GPU, 0, TEMP]' + LineEnding +
+    '              unit: "C"' + LineEnding +
+    '            - null' + LineEnding +
+    '          - - format: "%.1f / %.1f"' + LineEnding +
+    '              values:' + LineEnding +
+    '                - [RAM, USED]' + LineEnding +
+    '                - [RAM, TOTAL]' + LineEnding +
+    '            - progress: [GPU, 0, VRAM_USED]' + LineEnding +
+    '              max: [GPU, 0, VRAM_TOTAL]' + LineEnding +
+    '              color: "AD64C1"' + LineEnding +
+    '            - graph: FRAMETIMES' + LineEnding +
+    '              width: 240' + LineEnding +
+    '              height: 48' + LineEnding +
+    '              min: 0' + LineEnding +
+    '              max: 33' + LineEnding +
+    '              color: "00FFAA"' + LineEnding +
+    '          - - icon: arch' + LineEnding +
+    '            - exec: "echo safe_test"' + LineEnding +
+    '            - table:' + LineEnding +
+    '                cols: 1' + LineEnding +
+    '                rows:' + LineEnding +
+    '                  - - value: FPS' + LineEnding;
+
+  AssertTrue('Sample YAML parses', ParseMangoHudNextYaml(SrcYaml, Cfg, Errs));
+  try
+    AssertEquals('No parse errors', 0, Errs.Count);
+    AssertEquals('1 window parsed', 1, Cfg.WindowCount);
+    Win := Cfg.Window(0);
+    AssertFalse('Window background=false', Win.Background);
+    AssertEquals('3 rows parsed', 3, Win.Table.RowCount);
+    AssertEquals('Hex-scientific color preserved', '2e9762', Win.Table.Row(0).Cell(0).Color);
+    AssertTrue('Spacer cell is nckNull', Win.Table.Row(0).Cell(2).Kind = nckNull);
+    AssertTrue('Format cell parsed', Win.Table.Row(1).Cell(0).Kind = nckFormat);
+    AssertEquals('2 format refs', 2, Length(Win.Table.Row(1).Cell(0).FormatValues));
+    AssertTrue('Progress cell parsed', Win.Table.Row(1).Cell(1).Kind = nckProgress);
+    AssertTrue('Progress max is metric ref', Win.Table.Row(1).Cell(1).ProgressMaxIsRef);
+    AssertTrue('Graph cell parsed', Win.Table.Row(1).Cell(2).Kind = nckGraph);
+    AssertTrue('Graph extra fields preserved', Win.Table.Row(1).Cell(2).HasGraphExtra);
+    AssertEquals('Graph width preserved', 240, Win.Table.Row(1).Cell(2).GraphWidth);
+    AssertTrue('Icon cell parsed', Win.Table.Row(2).Cell(0).Kind = nckIcon);
+    AssertTrue('Exec cell parsed', Win.Table.Row(2).Cell(1).Kind = nckExec);
+    SubTblCell := Win.Table.Row(2).Cell(2);
+    AssertTrue('TableCell parsed', SubTblCell.Kind = nckTable);
+    AssertEquals('SubTable has 1 row', 1, SubTblCell.SubTable.RowCount);
+
+    Emitted := EmitMangoHudNextYaml(Cfg);
+    AssertTrue('Top comment preserved on emit', Pos('# Top comment preserved', Emitted) > 0);
+    AssertTrue('Unknown option preserved on emit', Pos('unknown_future_option: 42', Emitted) > 0);
+    AssertTrue('Hex-scientific 2e9762 stays quoted', Pos('"2e9762"', Emitted) > 0);
+  finally
+    Errs.Free;
+    Cfg.Free;
+  end;
+
+  AssertTrue('Re-emitted YAML re-parses cleanly', ParseMangoHudNextYaml(Emitted, Cfg2, Errs));
+  try
+    Emitted2 := EmitMangoHudNextYaml(Cfg2);
+    AssertEquals('3 rows survive second roundtrip', 3, Cfg2.Window(0).Table.RowCount);
+    AssertEquals('SubTable survives second roundtrip', 1, Cfg2.Window(0).Table.Row(2).Cell(2).SubTable.RowCount);
+    AssertTrue('Unknown option survives second roundtrip', Pos('unknown_future_option: 42', Emitted2) > 0);
+  finally
+    Errs.Free;
+    Cfg2.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestYamlValidationAndDiagnostics;
+var
+  YamlTxt: string;
+  Cfg: TMangoHudNextConfig;
+  Errs: TStringList;
+  Diags: TMangoNextDiagnosticArray;
+  i: Integer;
+  SawHudPosErr, SawAllowlistWarn, SawUnverifiedStatsWarn, SawGraphGap, SawExecWarn, SawColorErr: Boolean;
+begin
+  YamlTxt :=
+    'options:' + LineEnding +
+    '  hud_position: invalid-corner' + LineEnding +
+    '  allowlist_only: true' + LineEnding +
+    '  include_unverified_in_stats: true' + LineEnding +
+    'hud:' + LineEnding +
+    '  windows:' + LineEnding +
+    '    - table:' + LineEnding +
+    '        rows:' + LineEnding +
+    '          - - value: [RAM, TEMP]' + LineEnding +
+    '              color: "NOTHEX"' + LineEnding +
+    '            - graph: FRAMETIMES' + LineEnding +
+    '              width: 200' + LineEnding +
+    '            - exec: "uname -r"' + LineEnding;
+
+  AssertTrue('YAML parses into AST', ParseMangoHudNextYaml(YamlTxt, Cfg, Errs));
+  try
+    Diags := ValidateMangoHudNextConfig(Cfg);
+    AssertTrue('HasValidationErrors detects invalid color and hud_position', HasValidationErrors(Diags));
+    SawHudPosErr := False;
+    SawAllowlistWarn := False;
+    SawUnverifiedStatsWarn := False;
+    SawGraphGap := False;
+    SawExecWarn := False;
+    SawColorErr := False;
+    for i := 0 to High(Diags) do
+    begin
+      if Diags[i].Code = 'invalid_hud_position' then
+        SawHudPosErr := True;
+      if Diags[i].Code = 'allowlist_only_empty' then
+        SawAllowlistWarn := True;
+      if Diags[i].Code = 'unverified_stats_enabled' then
+        SawUnverifiedStatsWarn := True;
+      if (Diags[i].Code = 'graph_unused_fields') or (Pos('Graph', Diags[i].Message) > 0) then
+        SawGraphGap := True;
+      if (Diags[i].Severity = ndsWarning) and (Pos('exec', LowerCase(Diags[i].Message)) > 0) then
+        SawExecWarn := True;
+      if (Diags[i].Severity = ndsError) and (Pos('color', LowerCase(Diags[i].Message)) > 0) then
+        SawColorErr := True;
+    end;
+    AssertTrue('Invalid hud_position error reported', SawHudPosErr);
+    AssertTrue('Empty allowlist_only warning reported', SawAllowlistWarn);
+    AssertTrue('include_unverified_in_stats warning reported', SawUnverifiedStatsWarn);
+    AssertTrue('GraphCell upstream gap reported', SawGraphGap);
+    AssertTrue('exec security warning reported', SawExecWarn);
+    AssertTrue('Invalid color error reported', SawColorErr);
+  finally
+    Errs.Free;
+    Cfg.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestYamlAtomicWriteRollbackAndTraversalProtection;
+var
+  TargetPath, ErrMsg, RestoredFrom, Loaded: string;
+  SL: TStringList;
+  ProfileNames: TStringList;
+begin
+  TargetPath := IsolatedHome + '/.config/MangoHud/MangoHud.yml';
+  ForceDirectories(ExtractFilePath(TargetPath));
+
+  AssertTrue('First atomic save succeeds',
+    SaveMangoHudNextYamlAtomic(TargetPath, 'options:' + LineEnding + '  font_size: 18' + LineEnding, True, ErrMsg));
+  AssertTrue('Second atomic save creates .last_valid',
+    SaveMangoHudNextYamlAtomic(TargetPath, 'options:' + LineEnding + '  font_size: 24' + LineEnding, True, ErrMsg));
+  AssertTrue('.last_valid backup exists', FileExists(TargetPath + '.last_valid'));
+
+  // Invalid YAML must be rejected without clobbering existing file
+  AssertFalse('Invalid color rejected when AValidate=True',
+    SaveMangoHudNextYamlAtomic(TargetPath,
+      'hud:' + LineEnding + '  windows:' + LineEnding + '    - table:' + LineEnding + '        rows:' + LineEnding +
+      '          - - text: "x"' + LineEnding + '              color: "ZZZ"' + LineEnding,
+      True, ErrMsg));
+
+  AssertTrue('Rollback succeeds', RollbackMangoHudNextYaml(TargetPath, RestoredFrom, ErrMsg));
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(TargetPath);
+    Loaded := SL.Text;
+    AssertTrue('Rolled back to font_size: 18', Pos('font_size: 18', Loaded) > 0);
+  finally
+    SL.Free;
+  end;
+
+  // Path traversal protection on profile slug
+  AssertFalse('Slug strips traversal slashes/dots', Pos('/', NextProfileSlug('../../etc/passwd')) > 0);
+  AssertFalse('Slug strips ..', Pos('..', NextProfileSlug('../../etc/passwd')) > 0);
+  AssertTrue('SaveNextAppProfile succeeds inside isolated profile dir',
+    SaveNextAppProfile('../../Evil/Game', 'options:' + LineEnding + '  font_size: 20' + LineEnding, ErrMsg));
+  AssertFalse('/tmp/Evil/Game.yml not created outside profiles dir', FileExists(IsolatedHome + '/Evil/Game.yml'));
+  ProfileNames := ListNextAppProfiles;
+  try
+    AssertTrue('Sanitized profile listed inside next_profiles', ProfileNames.Count >= 1);
+  finally
+    ProfileNames.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestDBusJsonParsingAndMockHook;
+var
+  SysSnap: TNextSystemSnapshot;
+  CliSnap: TNextClientsSnapshot;
+  StatsState: TNextStatsState;
+  Catalog: TNextMetricCatalogArray;
+  ErrMsg, NewPos: string;
+  NowHidden, NowPaused, FlagOut: Boolean;
+  i: Integer;
+  AvailFan, AvailVramTemp, AvailGpu1Load, AvailFps, AvailRamTemp: TNextMetricAvailability;
+  FoundFan, FoundVramTemp, FoundGpu1, FoundFps, FoundRamTemp: Boolean;
+begin
+  AssertTrue('Default D-Bus timeout <= 800 ms', DEFAULT_DBUS_TIMEOUT_MS <= 800);
+  GNextDBusHookFailMode := False;
+  NextDBusCallHook := @MockNextDBusHook;
+  try
+    AssertTrue('NextDBusGetSystem succeeds via hook', NextDBusGetSystem(SysSnap, ErrMsg));
+    AssertEquals('2 GPUs parsed', 2, Length(SysSnap.Gpus));
+    AssertEquals('1 CPU core parsed', 1, Length(SysSnap.CpuCores));
+    AssertTrue('HW_STATS parsed', Length(SysSnap.HwStatsMetrics) = 2);
+    AssertTrue('SENSORS parsed', Length(SysSnap.SensorMetrics) = 1);
+    AssertTrue('NextDBusGetClients succeeds via hook', NextDBusGetClients(CliSnap, ErrMsg));
+    AssertEquals('1 active client parsed', 1, Length(CliSnap.Clients));
+    AssertEquals('Client PID=12345', 12345, CliSnap.Clients[0].Pid);
+
+    AssertTrue('toggle_hud succeeds', NextDBusToggleHud(NowHidden, ErrMsg));
+    AssertTrue('toggle_hud returned true', NowHidden);
+    AssertTrue('hide_hud succeeds', NextDBusHideHud(True, ErrMsg));
+    AssertTrue('set_option succeeds', NextDBusSetOption('fps_limit', '120', ErrMsg));
+    AssertEquals('set_option arg0=fps_limit', 'fps_limit', GNextDBusHookLastArg0);
+    AssertEquals('set_option arg1=120', '120', GNextDBusHookLastArg1);
+
+    // Exercise all 15 new stats/logging/position/reload D-Bus methods + ParseStatsStateJson
+    AssertTrue('reset_stats succeeds', NextDBusResetStats(ErrMsg));
+    AssertTrue('reset_sensor_metrics succeeds', NextDBusResetSensorMetrics(ErrMsg));
+    AssertTrue('reset_fps_metrics succeeds', NextDBusResetFpsMetrics(ErrMsg));
+    AssertTrue('pause_stats succeeds', NextDBusPauseStats(True, ErrMsg));
+    AssertTrue('resume_stats succeeds', NextDBusResumeStats(ErrMsg));
+    AssertTrue('toggle_pause_stats succeeds', NextDBusTogglePauseStats(NowPaused, ErrMsg));
+    AssertTrue('toggle_pause_stats returned true', NowPaused);
+    AssertTrue('pause_sensor_stats succeeds', NextDBusPauseSensorStats(True, ErrMsg));
+    AssertTrue('pause_benchmark succeeds', NextDBusPauseBenchmark(True, ErrMsg));
+    AssertTrue('reload_cfg succeeds', NextDBusReloadCfg(FlagOut, ErrMsg));
+    AssertTrue('toggle_hud_position succeeds', NextDBusToggleHudPosition(NewPos, ErrMsg));
+    AssertEquals('toggle_hud_position returned bottom-right', 'bottom-right', NewPos);
+    AssertTrue('start_logging succeeds', NextDBusStartLogging(FlagOut, ErrMsg));
+    AssertTrue('stop_logging succeeds', NextDBusStopLogging(FlagOut, ErrMsg));
+    AssertTrue('toggle_logging succeeds', NextDBusToggleLogging(FlagOut, ErrMsg));
+
+    AssertTrue('get_stats_state succeeds', NextDBusGetStatsState(StatsState, ErrMsg));
+    AssertTrue('StatsState valid', StatsState.Valid);
+    AssertEquals('StatsState hud_position', 'top-right', StatsState.HudPosition);
+    AssertFalse('HW not paused', StatsState.Hardware.Paused);
+    AssertEquals('HW total_samples', 30, StatsState.Hardware.TotalSamples);
+    AssertTrue('Benchmark enabled', StatsState.BenchmarkEnabled);
+    AssertTrue('Benchmark paused', StatsState.BenchmarkPaused);
+    AssertEquals('1 benchmark client', 1, Length(StatsState.Clients));
+    AssertEquals('Benchmark 1% low parsed', 101.2, StatsState.Clients[0].Fps1Low, 0.05);
+
+    Catalog := BuildLiveMangoHudNextMetricCatalog(SysSnap, CliSnap, True, True);
+    FoundFan := False;
+    FoundVramTemp := False;
+    FoundGpu1 := False;
+    FoundFps := False;
+    FoundRamTemp := False;
+    AvailFan := nasImplemented;
+    AvailVramTemp := nasImplemented;
+    AvailGpu1Load := nasImplemented;
+    AvailFps := nasImplemented;
+    AvailRamTemp := nasImplemented;
+    for i := 0 to High(Catalog) do
+    begin
+      if Catalog[i].Id = 'GPU0.FAN_SPEED' then begin FoundFan := True; AvailFan := Catalog[i].Availability; end;
+      if Catalog[i].Id = 'GPU0.VRAM_TEMP' then begin FoundVramTemp := True; AvailVramTemp := Catalog[i].Availability; end;
+      if Catalog[i].Id = 'GPU1.LOAD' then begin FoundGpu1 := True; AvailGpu1Load := Catalog[i].Availability; end;
+      if Catalog[i].Id = 'FPS' then begin FoundFps := True; AvailFps := Catalog[i].Availability; end;
+      if Catalog[i].Id = 'RAM.TEMP' then begin FoundRamTemp := True; AvailRamTemp := Catalog[i].Availability; end;
+    end;
+    AssertTrue('GPU0.FAN_SPEED found', FoundFan);
+    AssertTrue('0 RPM Fan Speed counts as Available Now', AvailFan = nasAvailableNow);
+    AssertTrue('GPU0.VRAM_TEMP found', FoundVramTemp);
+    AssertTrue('null with polling=true -> Unsupported Hardware', AvailVramTemp = nasUnsupportedHardware);
+    AssertTrue('GPU1.LOAD found', FoundGpu1);
+    AssertTrue('null with polling=false -> Temporarily Missing', AvailGpu1Load = nasTemporarilyMissing);
+    AssertTrue('FPS found', FoundFps);
+    AssertTrue('FPS with active client -> Available Now', AvailFps = nasAvailableNow);
+    AssertTrue('RAM.TEMP found', FoundRamTemp);
+    AssertTrue('RAM.TEMP with null -> Unsupported Hardware (not fabricated 0)', AvailRamTemp = nasUnsupportedHardware);
+
+    // Without active clients, FPS is App Runtime Only
+    CliSnap.Clients := nil;
+    Catalog := BuildLiveMangoHudNextMetricCatalog(SysSnap, CliSnap, True, False);
+    for i := 0 to High(Catalog) do
+      if Catalog[i].Id = 'FPS' then
+        AssertTrue('FPS without clients -> App Runtime Only', Catalog[i].Availability = nasAppRuntimeOnly);
+
+    // Timeout / failure path returns False cleanly
+    GNextDBusHookFailMode := True;
+    AssertFalse('Hook failure propagated cleanly', NextDBusGetSystem(SysSnap, ErrMsg));
+  finally
+    GNextDBusHookFailMode := False;
+    NextDBusCallHook := nil;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestMutualExclusiveGlobalActivationAndSystemdRepair;
+var
+  EnvDPath, Msg, YmlPath: string;
+  SL, BL: TStringList;
+  DummyOut: string;
+begin
+  EnvDPath := IsolatedHome + '/.config/environment.d/mangohud.conf';
+  ForceDirectories(ExtractFilePath(EnvDPath));
+  GNextSystemctlCalls := '';
+  NextRunSystemctlHook := @MockSystemctlHook;
+  try
+    AssertTrue('Set Classic globally', SetGlobalMangoHudMode(mgmClassic, True, Msg, EnvDPath));
+    SL := TStringList.Create;
+    try
+      SL.LoadFromFile(EnvDPath);
+      AssertTrue('Classic sets MANGOHUD=1', Pos('MANGOHUD=1', SL.Text) > 0);
+      AssertFalse('Classic never leaves MANGOHUD_NEXT=1', Pos('MANGOHUD_NEXT=1', SL.Text) > 0);
+    finally
+      SL.Free;
+    end;
+    AssertTrue('Classic unsets MANGOHUD_NEXT in systemd', Pos('unset-environment MANGOHUD_NEXT', GNextSystemctlCalls) > 0);
+
+    GNextSystemctlCalls := '';
+    AssertTrue('Switch to MangoHud-next globally', SetGlobalMangoHudMode(mgmNext, True, Msg, EnvDPath));
+    SL := TStringList.Create;
+    try
+      SL.LoadFromFile(EnvDPath);
+      AssertTrue('Next sets MANGOHUD_NEXT=1', Pos('MANGOHUD_NEXT=1', SL.Text) > 0);
+      AssertFalse('Next never leaves MANGOHUD=1', Pos('MANGOHUD=1', SL.Text) > 0);
+    finally
+      SL.Free;
+    end;
+    AssertTrue('Next unsets MANGOHUD in systemd', Pos('unset-environment MANGOHUD', GNextSystemctlCalls) > 0);
+
+    GNextSystemctlCalls := '';
+    AssertTrue('ResolveSystemdEnvConflict repairs dual-var conflict', ResolveSystemdEnvConflict(mgmNext, Msg, EnvDPath));
+    AssertTrue('Conflict repair unsets both first', Pos('unset-environment MANGOHUD MANGOHUD_NEXT', GNextSystemctlCalls) > 0);
+    AssertTrue('Conflict repair sets MANGOHUD_NEXT=1', Pos('set-environment MANGOHUD_NEXT=1', GNextSystemctlCalls) > 0);
+
+    AssertTrue('Disable global removes env.d file', SetGlobalMangoHudMode(mgmDisabled, True, Msg, EnvDPath));
+    AssertFalse('environment.d file deleted when disabled', FileExists(EnvDPath));
+
+    // Verify ParseGlobalEnvLines detects conflict when both are present
+    SL := TStringList.Create;
+    try
+      SL.Add('MANGOHUD=1');
+      SL.Add('MANGOHUD_NEXT=1');
+      AssertTrue('Both vars -> mgmConflict', ParseGlobalEnvLines(SL) = mgmConflict);
+    finally
+      SL.Free;
+    end;
+    DummyOut := '';
+    if DummyOut <> '' then;
+  finally
+    NextRunSystemctlHook := nil;
+  end;
+
+  // Blacklist mirroring into MangoHud.yml
+  YmlPath := IsolatedHome + '/.config/MangoHud/MangoHud.yml';
+  ForceDirectories(ExtractFilePath(YmlPath));
+  SaveMangoHudNextYamlAtomic(YmlPath, '# Keep comment' + LineEnding + 'options:' + LineEnding + '  font_size: 20' + LineEnding, True, Msg);
+  BL := TStringList.Create;
+  try
+    BL.Add('steamwebhelper');
+    BL.Add('goverlay');
+    AssertTrue('Blacklist sync to MangoHud.yml succeeds', SyncBlacklistToMangoHudYaml(BL, YmlPath, False));
+  finally
+    BL.Free;
+  end;
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(YmlPath);
+    AssertTrue('Comment kept after blacklist sync', Pos('# Keep comment', SL.Text) > 0);
+    AssertTrue('steamwebhelper synced to options.blacklist', Pos('steamwebhelper', SL.Text) > 0);
+    AssertTrue('goverlay synced to options.blacklist', Pos('goverlay', SL.Text) > 0);
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestExecCellStaticNonExecutionGuarantee;
+var
+  ProbeFile, YamlTxt, ErrMsg: string;
+  Cfg: TMangoHudNextConfig;
+  Errs, Execs: TStringList;
+  Diags: TMangoNextDiagnosticArray;
+begin
+  ProbeFile := IsolatedHome + '/should_never_exist_exec_probe';
+  if FileExists(ProbeFile) then DeleteFile(ProbeFile);
+  YamlTxt :=
+    'hud:' + LineEnding +
+    '  windows:' + LineEnding +
+    '    - table:' + LineEnding +
+    '        rows:' + LineEnding +
+    '          - - exec: "touch ' + ProbeFile + '"' + LineEnding;
+
+  AssertTrue('YAML with exec parses', ParseMangoHudNextYaml(YamlTxt, Cfg, Errs));
+  try
+    Diags := ValidateMangoHudNextConfig(Cfg);
+    AssertTrue('At least 1 diagnostic emitted for exec', Length(Diags) >= 1);
+    Execs := CollectExecCommands(Cfg);
+    try
+      AssertEquals('CollectExecCommands finds 1 command', 1, Execs.Count);
+    finally
+      Execs.Free;
+    end;
+    SaveMangoHudNextYamlAtomic(IsolatedHome + '/.config/MangoHud/exec_test.yml', EmitMangoHudNextYaml(Cfg), True, ErrMsg);
+    AssertFalse('exec command was NEVER executed by GOverlay', FileExists(ProbeFile));
+  finally
+    Errs.Free;
+    Cfg.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestNextPresetsBenchmarkAndProfilesCrud;
+var
+  Presets: TMangoNextPresetArray;
+  Yml, ErrMsg, LoadedYml, TargetYml: string;
+  Cfg: TMangoHudNextConfig;
+  Errs, Profiles: TStringList;
+  i, r, c: Integer;
+  SawCpuNameUntruncated, SawWineUntruncated, SawCellBg: Boolean;
+  Cell: TMangoNextCell;
+begin
+  Presets := GetMangoHudNextPresets;
+  AssertEquals('9 built-in MangoHud-next presets', 9, Length(Presets));
+
+  Yml := GenerateNextPresetYaml('benchmark_transparent_compact', 16, True);
+  AssertTrue('Benchmark Transparent Compact parses cleanly', ParseMangoHudNextYaml(Yml, Cfg, Errs));
+  try
+    AssertFalse('No validation errors on Benchmark Transparent Compact', HasValidationErrors(ValidateMangoHudNextConfig(Cfg)));
+    AssertTrue('Has window', Cfg.WindowCount >= 1);
+    AssertTrue('Outer window has background=false', Cfg.Window(0).HasBackground and (not Cfg.Window(0).Background));
+    SawCpuNameUntruncated := False;
+    SawWineUntruncated := False;
+    SawCellBg := False;
+    for r := 0 to Cfg.Window(0).Table.RowCount - 1 do
+      for c := 0 to Cfg.Window(0).Table.Row(r).Count - 1 do
+      begin
+        Cell := Cfg.Window(0).Table.Row(r).Cell(c);
+        if UpperCase(Cell.Style.BackgroundColor) = '141820B8' then
+          SawCellBg := True;
+        if Cell.Ref.MetricKey = 'CPU_NAME' then
+        begin
+          AssertEquals('CPU_NAME is untruncated (truncate=0)', 0, Cell.Style.Truncate);
+          SawCpuNameUntruncated := True;
+        end;
+        if Cell.Ref.MetricKey = 'WINE_VERSION' then
+        begin
+          AssertEquals('WINE_VERSION is untruncated (truncate=0)', 0, Cell.Style.Truncate);
+          SawWineUntruncated := True;
+        end;
+      end;
+    AssertTrue('Semi-transparent cell bg 141820B8 present', SawCellBg);
+    AssertTrue('CPU_NAME present and untruncated', SawCpuNameUntruncated);
+    AssertTrue('WINE_VERSION present and untruncated', SawWineUntruncated);
+  finally
+    Errs.Free;
+    Cfg.Free;
+  end;
+
+  // All remaining presets must parse with zero errors
+  for i := 0 to High(Presets) do
+  begin
+    Yml := GenerateNextPresetYaml(Presets[i].Id, 8, True);
+    AssertTrue('Preset parses: ' + Presets[i].Id, ParseMangoHudNextYaml(Yml, Cfg, Errs));
+    try
+      AssertFalse('Preset valid: ' + Presets[i].Id, HasValidationErrors(ValidateMangoHudNextConfig(Cfg)));
+    finally
+      Errs.Free;
+      Cfg.Free;
+    end;
+  end;
+
+  // Per-app profile CRUD
+  TargetYml := IsolatedHome + '/.config/MangoHud/MangoHud.yml';
+  AssertTrue('SaveNextAppProfile succeeds', SaveNextAppProfile('Classified France 44', Yml, ErrMsg));
+  Profiles := ListNextAppProfiles;
+  try
+    AssertTrue('Profile appears in list', Profiles.IndexOf('Classified_France_44') >= 0);
+  finally
+    Profiles.Free;
+  end;
+  AssertTrue('LoadNextAppProfile succeeds', LoadNextAppProfile('Classified_France_44', LoadedYml));
+  AssertTrue('ApplyNextAppProfileToGlobalYaml succeeds',
+    ApplyNextAppProfileToGlobalYaml('Classified_France_44', ErrMsg, TargetYml));
+  AssertTrue('Target MangoHud.yml written', FileExists(TargetYml));
+  AssertTrue('DeleteNextAppProfile succeeds', DeleteNextAppProfile('Classified_France_44', ErrMsg));
+end;
+
+procedure TMangoHudNextLogicTests.TestIconCatalogCoverage;
+var
+  Icons: TNextIconArray;
+begin
+  Icons := GetMangoHudNextIconCatalog;
+  AssertTrue('Icon catalog has ~580 icons (>= 500)', Length(Icons) >= 500);
+  AssertTrue('arch icon present', IsKnownMangoHudNextIcon('arch'));
+  AssertTrue('cachyos icon present', IsKnownMangoHudNextIcon('cachyos'));
+  AssertTrue('tux icon present', IsKnownMangoHudNextIcon('tux'));
+  AssertTrue('steam icon present', IsKnownMangoHudNextIcon('steam'));
+  AssertTrue('wayland icon present', IsKnownMangoHudNextIcon('wayland'));
+  AssertTrue('microchip icon present', IsKnownMangoHudNextIcon('microchip'));
+  AssertTrue('gamepad icon present', IsKnownMangoHudNextIcon('gamepad'));
+  AssertTrue('windows icon present', IsKnownMangoHudNextIcon('windows'));
+  AssertFalse('non-existent nvidia icon rejected', IsKnownMangoHudNextIcon('nvidia'));
+end;
+
+function MockSensorListHook(AIncludeUnverified: Boolean;
+  out AStdout: string; out AErrMsg: string): Boolean;
+var
+  TempVal: string;
+begin
+  AErrMsg := '';
+  if AIncludeUnverified then
+    TempVal := '37.0'
+  else
+    TempVal := '';
+  AStdout :=
+    'mangohud-sensors' + #9 + '2' + LineEnding +
+    'hwmon:it8628/fan1' + #9 + 'Chassis Fan 1' + #9 + 'RPM' + #9 + 'VALID' + #9 + '0' + #9 + '' + #9 + 'Fan' + #9 + 'Mainboard' + #9 + 'VALID' + #9 + '0' + #9 + '/sys/class/hwmon/hwmon3/fan1_input' + #9 + '' + #9 + '1' + LineEnding +
+    'hwmon:it8628/temp1' + #9 + 'it8628 temp1' + #9 + 'C' + #9 + 'UNVERIFIED' + #9 + TempVal + #9 + '' + #9 + 'Temperature' + #9 + 'Mainboard' + #9 + 'UNVERIFIED' + #9 + '37000' + #9 + '/sys/class/hwmon/hwmon3/temp1_input' + #9 + '' + #9 + '0.001' + LineEnding +
+    'hwmon:amdgpu/temp2' + #9 + 'GPU Junction' + #9 + 'C' + #9 + 'SENTINEL' + #9 + '' + #9 + '' + #9 + 'Temperature' + #9 + 'GPU' + #9 + 'PLACEHOLDER_OR_SENTINEL' + #9 + '65535000' + #9 + '/sys/class/hwmon/hwmon1/temp2_input' + #9 + 'sentinel' + #9 + '0.001' + LineEnding +
+    'rapl:package-0' + #9 + 'CPU Package Power' + #9 + 'W' + #9 + 'PERM_DENIED' + #9 + '' + #9 + '' + #9 + 'Power' + #9 + 'CPU' + #9 + 'PERMISSION_DENIED' + #9 + '' + #9 + '/sys/class/powercap/intel-rapl:0/energy_uj' + #9 + 'EACCES' + #9 + '1e-6' + LineEnding;
+  Result := True;
+end;
+
+procedure TMangoHudNextLogicTests.TestNewYamlOptionsWrapAliasesHotkeysCsvFilter;
+var
+  SrcYaml, Emitted: string;
+  Cfg, Cfg2: TMangoHudNextConfig;
+  Errs: TStringList;
+begin
+  SrcYaml :=
+    'options:' + LineEnding +
+    '  desktop_blacklist: true' + LineEnding +
+    '  allowlist_only: true' + LineEnding +
+    '  allowlist:' + LineEnding +
+    '    - ClassifiedFrance44' + LineEnding +
+    '  hud_position: top-right' + LineEnding +
+    '  include_unverified_sensors: true' + LineEnding +
+    '  include_unverified_in_stats: false' + LineEnding +
+    '  sensors:' + LineEnding +
+    '    - hwmon:it8628/temp1' + LineEnding +
+    '  sensor_diagnostics: true' + LineEnding +
+    '  sensor_stats_paused: false' + LineEnding +
+    '  sensor_avg_window_ms: 5000' + LineEnding +
+    '  benchmark: true' + LineEnding +
+    '  benchmark_paused: false' + LineEnding +
+    '  log_directory: /tmp/mh_logs' + LineEnding +
+    '  log_hardware_csv: true' + LineEnding +
+    '  log_frame_csv: true' + LineEnding +
+    '  log_hardware_interval_ms: 500' + LineEnding +
+    '  log_duration_s: 30' + LineEnding +
+    '  hotkey_toggle_hud: Shift_R+F12' + LineEnding +
+    '  hotkey_toggle_hud_position: Shift_R+F11' + LineEnding +
+    '  hotkey_toggle_logging: Shift_L+F2' + LineEnding +
+    '  hotkey_reset_stats: Shift_L+F3' + LineEnding +
+    '  hotkey_reset_sensor_metrics: Shift_L+F4' + LineEnding +
+    '  hotkey_reset_fps_metrics: Shift_L+F5' + LineEnding +
+    '  hotkey_pause_stats: Shift_L+F6' + LineEnding +
+    '  hotkey_reload_cfg: Shift_L+F7' + LineEnding +
+    '  aliases:' + LineEnding +
+    '    CPU_NAME: Core i5-6500' + LineEnding +
+    'hud:' + LineEnding +
+    '  windows:' + LineEnding +
+    '    - table:' + LineEnding +
+    '        rows:' + LineEnding +
+    '          - - value: CPU_NAME' + LineEnding +
+    '              wrap: 24' + LineEnding;
+
+  AssertTrue('Extended YAML parses', ParseMangoHudNextYaml(SrcYaml, Cfg, Errs));
+  try
+    AssertFalse('Extended YAML has no validation errors', HasValidationErrors(ValidateMangoHudNextConfig(Cfg)));
+    AssertEquals('hud_position parsed', 'top-right', Cfg.Options.HudPosition);
+    AssertTrue('allowlist_only parsed', Cfg.Options.AllowlistOnly);
+    AssertEquals('allowlist count', 1, Cfg.Options.Allowlist.Count);
+    AssertTrue('include_unverified_sensors parsed', Cfg.Options.IncludeUnverifiedSensors);
+    AssertEquals('sensors count', 1, Cfg.Options.Sensors.Count);
+    AssertEquals('sensor_avg_window_ms', 5000, Cfg.Options.SensorAvgWindowMs);
+    AssertTrue('benchmark parsed', Cfg.Options.Benchmark);
+    AssertTrue('log_hardware_csv parsed', Cfg.Options.LogHardwareCsv);
+    AssertTrue('log_frame_csv parsed', Cfg.Options.LogFrameCsv);
+    AssertEquals('log_hardware_interval_ms', 500, Cfg.Options.LogHardwareIntervalMs);
+    AssertEquals('log_duration_s', 30, Cfg.Options.LogDurationS);
+    AssertEquals('hotkey_reload_cfg', 'Shift_L+F7', Cfg.Options.HotkeyReloadCfg);
+    AssertEquals('aliases entry', 'CPU_NAME=Core i5-6500', Cfg.Options.Aliases[0]);
+    AssertEquals('wrap style parsed', 24, Cfg.Window(0).Table.Row(0).Cell(0).Style.Wrap);
+
+    Emitted := EmitMangoHudNextYaml(Cfg);
+    AssertTrue('wrap emitted', Pos('wrap: 24', Emitted) > 0);
+    AssertTrue('aliases emitted', Pos('aliases:', Emitted) > 0);
+    AssertTrue('hotkey_pause_stats emitted', Pos('hotkey_pause_stats: Shift_L+F6', Emitted) > 0);
+  finally
+    Errs.Free;
+    Cfg.Free;
+  end;
+
+  AssertTrue('Re-emitted extended YAML parses', ParseMangoHudNextYaml(Emitted, Cfg2, Errs));
+  try
+    AssertEquals('wrap survives roundtrip', 24, Cfg2.Window(0).Table.Row(0).Cell(0).Style.Wrap);
+    AssertEquals('aliases survives roundtrip', 1, Cfg2.Options.Aliases.Count);
+  finally
+    Errs.Free;
+    Cfg2.Free;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestSensorCatalogTsvAndUnverifiedOptIn;
+var
+  SensorsDefault, SensorsOptIn: TNextHardwareSensorArray;
+  SysSnap: TNextSystemSnapshot;
+  CliSnap: TNextClientsSnapshot;
+  CatalogDefault, CatalogOptIn: TNextMetricCatalogArray;
+  ErrMsg: string;
+  i: Integer;
+  SawIt8628Default, SawIt8628OptIn, SawZeroFanValid, SawSentinel, SawPermDenied: Boolean;
+begin
+  SysSnap := Default(TNextSystemSnapshot);
+  CliSnap := Default(TNextClientsSnapshot);
+  NextRunSensorListHook := @MockSensorListHook;
+  try
+    AssertTrue('DiscoverSensors default succeeds', DiscoverMangoHudNextSensors(False, SensorsDefault, ErrMsg));
+    AssertEquals('4 raw TSV rows parsed', 4, Length(SensorsDefault));
+    CatalogDefault := BuildLiveMangoHudNextMetricCatalog(SysSnap, CliSnap, False, False, SensorsDefault, False);
+
+    SawIt8628Default := False;
+    SawZeroFanValid := False;
+    SawSentinel := False;
+    SawPermDenied := False;
+    for i := 0 to High(CatalogDefault) do
+    begin
+      if CatalogDefault[i].Id = 'hwmon:it8628/temp1' then
+        SawIt8628Default := True;
+      if (CatalogDefault[i].Id = 'hwmon:it8628/fan1') and (CatalogDefault[i].Availability = nasAvailableNow) then
+        SawZeroFanValid := True;
+      if (CatalogDefault[i].Id = 'hwmon:amdgpu/temp2') and (CatalogDefault[i].Availability = nasUnsupportedHardware) and
+         (Pos('PLACEHOLDER_OR_SENTINEL', CatalogDefault[i].LiveValueText) > 0) then
+        SawSentinel := True;
+      if (CatalogDefault[i].Id = 'rapl:package-0') and (CatalogDefault[i].Availability = nasUnsupportedHardware) and
+         (Pos('PERMISSION_DENIED', CatalogDefault[i].LiveValueText) > 0) then
+        SawPermDenied := True;
+    end;
+    AssertFalse('Unverified it8628 excluded when opt-in is false', SawIt8628Default);
+    AssertTrue('0 RPM mainboard fan stays nasAvailableNow', SawZeroFanValid);
+    AssertTrue('Sentinel preserved with PLACEHOLDER_OR_SENTINEL', SawSentinel);
+    AssertTrue('RAPL EACCES preserved with PERMISSION_DENIED', SawPermDenied);
+
+    AssertTrue('DiscoverSensors opt-in succeeds', DiscoverMangoHudNextSensors(True, SensorsOptIn, ErrMsg));
+    CatalogOptIn := BuildLiveMangoHudNextMetricCatalog(SysSnap, CliSnap, False, False, SensorsOptIn, True);
+    SawIt8628OptIn := False;
+    for i := 0 to High(CatalogOptIn) do
+      if (CatalogOptIn[i].Id = 'hwmon:it8628/temp1') and (CatalogOptIn[i].Availability = nasUnverified) and
+         (Pos('[UNVERIFIED]', CatalogOptIn[i].DisplayName) > 0) and
+         (Pos('37.0', CatalogOptIn[i].LiveValueText) > 0) then
+        SawIt8628OptIn := True;
+    AssertTrue('Unverified it8628 exposed with UNVERIFIED badge when opt-in=true', SawIt8628OptIn);
+  finally
+    NextRunSensorListHook := nil;
+  end;
+end;
+
 initialization
   RegisterTest(TDriverPreferenceTests);
   RegisterTest(TOptiScalerIniTests);
@@ -9757,5 +10552,6 @@ initialization
   RegisterTest(TGamesIndexAndIdentityTests);
   RegisterTest(TBgmodUnifiedLauncherTests);
   RegisterTest(TTzGuardTests);
+  RegisterTest(TMangoHudNextLogicTests);
 
 end.

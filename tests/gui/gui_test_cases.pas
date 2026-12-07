@@ -213,12 +213,18 @@ type
     procedure TestLsfgAndMakoPerGameExeAutoDetection;
     procedure TestGameCardActionButtonAndRightClick;
     procedure TestSteamNonSteamShortcutsCardAndIndex;
+    procedure TestMangoHudNextBackendSwitcherAndTabVisibility;
+    procedure TestMangoHudNextThemeSwitchAndResizeReflow;
+    procedure TestMangoHudNextPresetApplyAndLaunchEnv;
+    procedure TestMangoHudNextLayoutEditorAndMetricIconPicker;
+    procedure TestMangoHudNextGlobalActivationUiLabels;
+    procedure TestMangoHudNextUnverifiedSensorsStatsCsvHotkeysAndWrap;
   end;
 
 implementation
 
 uses
-  overlayunit, games_tab, configmanager, overlay_config, optiscaler_update, finish_dialog, ExtCtrls, ComCtrls, StdCtrls, themeunit, IniFiles, FileUtil, test_isolation, Graphics, Forms, Controls, Clipbrd, lossless_scaling_tab, lsfg_migration_dialog, lsfg_steam_beta_dialog, mako_overlay_dialog, mako_spatial_dialog, vkbasalt_tab, toggle_switch, mangohud_ui, optiscaler_tab, bgmod_resources, reshade_tab, Process, BaseUnix, tweaks_md3, changelogunit, overlay_utils, systemdetector, helixsr_license_dialog, apputils, aboutunit, constants, home_tab, pasplot_form, StrUtils, first_run_dialog, configkeys;
+  overlayunit, games_tab, configmanager, overlay_config, optiscaler_update, finish_dialog, ExtCtrls, ComCtrls, StdCtrls, themeunit, IniFiles, FileUtil, test_isolation, Graphics, Forms, Controls, Clipbrd, lossless_scaling_tab, lsfg_migration_dialog, lsfg_steam_beta_dialog, mako_overlay_dialog, mako_spatial_dialog, vkbasalt_tab, toggle_switch, mangohud_ui, optiscaler_tab, bgmod_resources, reshade_tab, Process, BaseUnix, tweaks_md3, changelogunit, overlay_utils, systemdetector, helixsr_license_dialog, apputils, aboutunit, constants, home_tab, pasplot_form, StrUtils, first_run_dialog, configkeys, mangohud_next_detect, mangohud_next_yaml, mangohud_next_metrics, mangohud_next_activation, mangohud_next_presets, mangohud_next_metrics_dialog, mangohud_next_layout_editor, mangohud_next_ui, mangohud_next_dbus;
 
 const
   // State the MangoHud toggle buttons already carry: the click handlers switch
@@ -11657,6 +11663,417 @@ begin
     if DirectoryExists(IsolatedHome + '/Games/HeroicLinkedGame') then
       DeleteDirectory(IsolatedHome + '/Games/HeroicLinkedGame', False);
     GamesHelper.RefreshGameCards;
+  end;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextBackendSwitcherAndTabVisibility;
+var
+  Helper: TMangoHudNextUiHelper;
+  OrigBackend: TMangoHudBackend;
+begin
+  AssertTrue('FMangoNextHelper is assigned', Assigned(goverlayform.FMangoNextHelper));
+  AssertTrue('FMangoNextTabSheet is assigned', Assigned(goverlayform.FMangoNextTabSheet));
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+  OrigBackend := Helper.Backend;
+  try
+    // Start in Classic mode on MangoHud tab
+    Helper.SwitchBackend(mhbClassic, False);
+    goverlayform.mangohudLabelClick(nil);
+    AssertEquals('Initial backend is mhbClassic', Ord(mhbClassic), Ord(Helper.Backend));
+    AssertTrue('Classic presetTabSheet is active',
+      goverlayform.goverlayPageControl.ActivePage = goverlayform.presetTabSheet);
+    AssertTrue('Classic visualTabSheet visible', goverlayform.visualTabSheet.TabVisible);
+    AssertTrue('MangoHud-next tab visible alongside Classic tabs',
+      goverlayform.FMangoNextTabSheet.TabVisible);
+    AssertNotNull('PresetsNextBtn assigned', Helper.PresetsNextBtn);
+
+    // Switch to MangoHud-next via pill button click
+    Helper.PresetsNextBtn.OnClick(Helper.PresetsNextBtn);
+    AssertEquals('Backend switched to mhbNext', Ord(mhbNext), Ord(Helper.Backend));
+    AssertTrue('FMangoNextTabSheet becomes active page',
+      goverlayform.goverlayPageControl.ActivePage = goverlayform.FMangoNextTabSheet);
+    AssertFalse('Classic presetTabSheet hidden in Next mode', goverlayform.presetTabSheet.TabVisible);
+    AssertFalse('Classic visualTabSheet hidden in Next mode', goverlayform.visualTabSheet.TabVisible);
+    AssertFalse('Classic performanceTabSheet hidden in Next mode', goverlayform.performanceTabSheet.TabVisible);
+    AssertFalse('Classic metricsTabSheet hidden in Next mode', goverlayform.metricsTabSheet.TabVisible);
+    AssertFalse('Classic extrasTabSheet hidden in Next mode', goverlayform.extrasTabSheet.TabVisible);
+
+    // Verify all 5 sub-tabs exist and can be activated
+    AssertEquals('Next SubPageControl has 5 sub-tabs', 5, Helper.SubPageControl.PageCount);
+    AssertEquals('Sub-tab 0 caption', 'Overview & Control', Helper.SubPageControl.Pages[0].Caption);
+    AssertEquals('Sub-tab 1 caption', 'Presets & Profiles', Helper.SubPageControl.Pages[1].Caption);
+    AssertEquals('Sub-tab 2 caption', 'Visual HUD Editor', Helper.SubPageControl.Pages[2].Caption);
+    AssertEquals('Sub-tab 3 caption', 'Metrics & Icons', Helper.SubPageControl.Pages[3].Caption);
+    AssertEquals('Sub-tab 4 caption', 'Raw YAML & Diagnostics', Helper.SubPageControl.Pages[4].Caption);
+
+    Helper.SubPageControl.ActivePageIndex := 2;
+    Helper.SubPageControl.OnChange(Helper.SubPageControl);
+    AssertEquals('Visual HUD Editor sub-tab active', 2, Helper.SubPageControl.ActivePageIndex);
+    Helper.SubPageControl.ActivePageIndex := 4;
+    AssertEquals('Raw YAML sub-tab active', 4, Helper.SubPageControl.ActivePageIndex);
+
+    // Switch back to Classic via header Classic pill
+    Helper.HeaderClassicBtn.OnClick(Helper.HeaderClassicBtn);
+    AssertEquals('Backend restored to mhbClassic', Ord(mhbClassic), Ord(Helper.Backend));
+    AssertTrue('Classic presetTabSheet restored as active page',
+      goverlayform.goverlayPageControl.ActivePage = goverlayform.presetTabSheet);
+    AssertTrue('Classic visualTabSheet restored', goverlayform.visualTabSheet.TabVisible);
+    AssertTrue('Classic metricsTabSheet restored', goverlayform.metricsTabSheet.TabVisible);
+  finally
+    Helper.SwitchBackend(OrigBackend, False);
+    goverlayform.gamesLabelClick(nil);
+  end;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextThemeSwitchAndResizeReflow;
+var
+  Helper: TMangoHudNextUiHelper;
+  OrigTheme: TThemeMode;
+  OrigBackend: TMangoHudBackend;
+  OrigW, OrigH: Integer;
+  RowsPane, CellsPane: TWinControl;
+begin
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+  OrigTheme := CurrentTheme;
+  OrigBackend := Helper.Backend;
+  OrigW := goverlayform.Width;
+  OrigH := goverlayform.Height;
+  try
+    Helper.SwitchBackend(mhbNext, False);
+    goverlayform.mangohudLabelClick(nil);
+    Helper.SubPageControl.ActivePageIndex := 2; // Visual HUD Editor
+
+    // Test Dark <-> Light theme transitions preserve contrast on Next controls
+    if CurrentTheme <> tmDark then
+      goverlayform.themeMenuItemClick(nil);
+    AssertTrue('Dark YAML memo has high text/bg contrast',
+      Helper.YamlMemo.Color <> Helper.YamlMemo.Font.Color);
+    AssertTrue('Dark MetricGrid has high text/bg contrast',
+      Helper.MetricGrid.Color <> Helper.MetricGrid.Font.Color);
+    AssertTrue('Dark LayoutEditor RowsListBox has high contrast',
+      Helper.LayoutEditor.RowsListBox.Color <> Helper.LayoutEditor.RowsListBox.Font.Color);
+
+    goverlayform.themeMenuItemClick(nil);
+    AssertEquals('Theme toggled to Light', Ord(tmLight), Ord(CurrentTheme));
+    AssertTrue('Light YAML memo has high text/bg contrast',
+      Helper.YamlMemo.Color <> Helper.YamlMemo.Font.Color);
+    AssertTrue('Light MetricGrid has high text/bg contrast',
+      Helper.MetricGrid.Color <> Helper.MetricGrid.Font.Color);
+    AssertTrue('Light LayoutEditor RowsListBox has high contrast',
+      Helper.LayoutEditor.RowsListBox.Color <> Helper.LayoutEditor.RowsListBox.Font.Color);
+
+    // Resize reflow check without horizontal overlap
+    goverlayform.Width := 1180;
+    goverlayform.Height := 760;
+    if Assigned(goverlayform.OnResize) then
+      goverlayform.OnResize(goverlayform);
+    goverlayform.ReflowNextTab(goverlayform.ClientWidth - goverlayform.goverlayPaintBox.Width,
+      goverlayform.ClientHeight);
+
+    RowsPane := Helper.LayoutEditor.RowsListBox.Parent;
+    CellsPane := Helper.LayoutEditor.CellsListBox.Parent;
+    AssertTrue('RowsPane has positive width', RowsPane.Width >= 200);
+    AssertTrue('CellsPane has positive width', CellsPane.Width >= 280);
+    AssertTrue('RowsPane does not overlap CellsPane',
+      RowsPane.Left + RowsPane.Width <= CellsPane.Left);
+
+    goverlayform.Width := 960;
+    goverlayform.Height := 680;
+    if Assigned(goverlayform.OnResize) then
+      goverlayform.OnResize(goverlayform);
+    goverlayform.ReflowNextTab(goverlayform.ClientWidth - goverlayform.goverlayPaintBox.Width,
+      goverlayform.ClientHeight);
+    AssertTrue('RowsPane stays non-overlapping after shrink',
+      RowsPane.Left + RowsPane.Width <= CellsPane.Left);
+  finally
+    if CurrentTheme <> OrigTheme then
+      goverlayform.themeMenuItemClick(nil);
+    goverlayform.Width := OrigW;
+    goverlayform.Height := OrigH;
+    if Assigned(goverlayform.OnResize) then
+      goverlayform.OnResize(goverlayform);
+    Helper.SwitchBackend(OrigBackend, False);
+    goverlayform.gamesLabelClick(nil);
+  end;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextPresetApplyAndLaunchEnv;
+var
+  Helper: TMangoHudNextUiHelper;
+  OrigBackend: TMangoHudBackend;
+  OrigToolEnabled: Boolean;
+  YmlPath, YmlContent, LaunchEnv: string;
+begin
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+  OrigBackend := Helper.Backend;
+  OrigToolEnabled := goverlayform.FNavToolEnabled[0];
+  YmlPath := NextGetMangoHudYmlPath;
+  try
+    if FileExists(YmlPath) then
+      DeleteFile(YmlPath);
+
+    Helper.SwitchBackend(mhbNext, False);
+    goverlayform.FNavToolEnabled[0] := True;
+
+    AssertTrue('ApplyPresetById benchmark_transparent_compact succeeds',
+      Helper.ApplyPresetById('benchmark_transparent_compact', True));
+    AssertTrue('MangoHud.yml written to disk', FileExists(YmlPath));
+
+    YmlContent := ReadFileText(YmlPath);
+    AssertTrue('Preset writes background: false', Pos('background: false', YmlContent) > 0);
+    AssertTrue('Preset writes 141820B8 chip bg', Pos('141820B8', YmlContent) > 0);
+    AssertTrue('Preset includes CPU_NAME', Pos('CPU_NAME', YmlContent) > 0);
+    AssertTrue('Preset includes WINE_VERSION', Pos('WINE_VERSION', YmlContent) > 0);
+    AssertTrue('YamlMemo synced with preset', Pos('141820B8', Helper.YamlMemo.Text) > 0);
+    AssertTrue('LayoutEditor synced with preset', Pos('CPU_NAME', Helper.LayoutEditor.ExportYaml) > 0);
+
+    LaunchEnv := goverlayform.GetMangoHudLaunchEnv;
+    AssertTrue('Next launch env contains MANGOHUD_NEXT=1', Pos('MANGOHUD_NEXT=1', LaunchEnv) > 0);
+    AssertTrue('Next launch env suppresses classic via MANGOHUD=0', Pos('MANGOHUD=0', LaunchEnv) > 0);
+    AssertEquals('Next launch env has no stray MANGOHUD=1', 0, Pos('MANGOHUD=1', LaunchEnv));
+
+    Helper.SwitchBackend(mhbClassic, False);
+    LaunchEnv := goverlayform.GetMangoHudLaunchEnv;
+    AssertTrue('Classic launch env contains MANGOHUD=1', Pos('MANGOHUD=1', LaunchEnv) > 0);
+    AssertEquals('Classic launch env has no MANGOHUD_NEXT=1', 0, Pos('MANGOHUD_NEXT=1', LaunchEnv));
+  finally
+    if FileExists(YmlPath) then
+      DeleteFile(YmlPath);
+    Helper.SwitchBackend(OrigBackend, False);
+    goverlayform.FNavToolEnabled[0] := OrigToolEnabled;
+  end;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextLayoutEditorAndMetricIconPicker;
+var
+  Helper: TMangoHudNextUiHelper;
+  Ed: TNextLayoutEditorPanel;
+  CustomCell, BuiltCell: TMangoNextCell;
+  Dlg: TNextMetricPickerDialog;
+  OrigRows, AfterAddRows, OrigCells, i, CachyIdx: Integer;
+begin
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+  Ed := Helper.LayoutEditor;
+  AssertTrue('Load benchmark_transparent_compact into LayoutEditor',
+    Ed.LoadFromYaml(GenerateNextPresetYaml('benchmark_transparent_compact', 8, True)));
+
+  OrigRows := Ed.Config.Window(0).Table.RowCount;
+  AssertTrue('Preset has multiple rows', OrigRows >= 6);
+
+  // Add row, add custom cell, reorder, delete, undo/redo
+  Ed.AddRow;
+  AfterAddRows := Ed.Config.Window(0).Table.RowCount;
+  AssertEquals('AddRow increased row count', OrigRows + 1, AfterAddRows);
+  AssertTrue('CanUndo after AddRow', Ed.CanUndo);
+
+  CustomCell := TMangoNextCell.Create(nckValue);
+  try
+    CustomCell.Ref := MakeMetricRef3('GPU', '0', 'VRAM_TEMP');
+    CustomCell.Color := 'AD64C1';
+    OrigCells := Ed.Config.Window(0).Table.Row(Ed.SelectedRowIdx).Count;
+    Ed.AddCell(CustomCell);
+    AssertEquals('AddCell increased cell count', OrigCells + 1,
+      Ed.Config.Window(0).Table.Row(Ed.SelectedRowIdx).Count);
+  finally
+    CustomCell.Free;
+  end;
+
+  // Move newly added cell left and back right
+  Ed.MoveSelectedCell(-1);
+  AssertEquals('Cell moved left', 0, Ed.SelectedCellIdx);
+  Ed.MoveSelectedCell(1);
+  AssertEquals('Cell moved back right', 1, Ed.SelectedCellIdx);
+
+  // Move row up
+  Ed.MoveSelectedRow(-1);
+  AssertEquals('Row moved up', AfterAddRows - 2, Ed.SelectedRowIdx);
+
+  // Delete cell and undo/redo
+  Ed.DeleteSelectedCell;
+  AssertEquals('Cell deleted', 1, Ed.Config.Window(0).Table.Row(Ed.SelectedRowIdx).Count);
+  Ed.Undo;
+  AssertEquals('Undo restored deleted cell', 2, Ed.Config.Window(0).Table.Row(Ed.SelectedRowIdx).Count);
+  Ed.Redo;
+  AssertEquals('Redo re-applied cell deletion', 1, Ed.Config.Window(0).Table.Row(Ed.SelectedRowIdx).Count);
+
+  // Anchor calculation (Top-Left vs Bottom-Right)
+  Ed.ApplyScreenAnchor(0, 1920, 1080);
+  AssertEquals('Top-Left anchor X=16', 16.0, Ed.PosXSpin.Value, 0.5);
+  AssertEquals('Top-Left anchor Y=16', 16.0, Ed.PosYSpin.Value, 0.5);
+
+  Ed.ApplyScreenAnchor(8, 1920, 1080);
+  AssertTrue('Bottom-Right anchor X > 1000', Ed.PosXSpin.Value > 1000);
+  AssertTrue('Bottom-Right anchor Y > 500', Ed.PosYSpin.Value > 500);
+
+  // Metric & Icon Picker Dialog (~580 icons + exec security warning)
+  Dlg := TNextMetricPickerDialog.Create(goverlayform, GetStaticMangoHudNextMetricCatalog, nil);
+  try
+    AssertTrue('IconListBox loaded > 500 icons', Dlg.IconListBox.Items.Count > 500);
+
+    // Filter metrics
+    Dlg.SearchEdit.Text := 'VRAM_TEMP';
+    Dlg.SearchEdit.OnChange(Dlg.SearchEdit);
+    AssertEquals('Filtered MetricGrid shows 1 result row (+ header)', 2, Dlg.MetricGrid.RowCount);
+    AssertTrue('Filtered MetricGrid displays GPU.0.VRAM_TEMP',
+      Pos('VRAM_TEMP', Dlg.MetricGrid.Cells[1, 1]) > 0);
+
+    // exec: security banner visibility
+    Dlg.CellKindCombo.ItemIndex := 6; // exec
+    Dlg.CellKindCombo.OnChange(Dlg.CellKindCombo);
+    AssertTrue('Exec warning banner visible for exec cell kind', Dlg.ExecWarningPanel.Visible);
+
+    // Icon selection (cachyos)
+    Dlg.CellKindCombo.ItemIndex := 5; // icon
+    Dlg.CellKindCombo.OnChange(Dlg.CellKindCombo);
+    AssertFalse('Exec warning banner hidden for icon cell kind', Dlg.ExecWarningPanel.Visible);
+
+    CachyIdx := -1;
+    for i := 0 to Dlg.IconListBox.Items.Count - 1 do
+      if Pos('cachyos ', Dlg.IconListBox.Items[i]) = 1 then
+      begin
+        CachyIdx := i;
+        Break;
+      end;
+    AssertTrue('cachyos icon present in picker list', CachyIdx >= 0);
+    Dlg.IconListBox.ItemIndex := CachyIdx;
+    Dlg.IconListBox.OnClick(Dlg.IconListBox);
+
+    BuiltCell := Dlg.BuildResultCell;
+    try
+      AssertEquals('Built cell kind is icon', Ord(nckIcon), Ord(BuiltCell.Kind));
+      AssertEquals('Built icon name is cachyos', 'cachyos', BuiltCell.IconName);
+    finally
+      BuiltCell.Free;
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextGlobalActivationUiLabels;
+var
+  Helper: TMangoHudNextUiHelper;
+  EnvFile, Msg: string;
+begin
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+  EnvFile := NextGetEnvironmentDFile;
+  try
+    AssertTrue('SetGlobalMangoHudMode mgmNext', SetGlobalMangoHudMode(mgmNext, False, Msg));
+    Helper.RefreshDetectionAndStatus(False, False);
+    AssertTrue('EnvD status label shows MangoHud-next',
+      Pos('MangoHud-next (MANGOHUD_NEXT=1)', Helper.GlobalStatusEnvLbl.Caption) > 0);
+
+    AssertTrue('SetGlobalMangoHudMode mgmClassic', SetGlobalMangoHudMode(mgmClassic, False, Msg));
+    Helper.RefreshDetectionAndStatus(False, False);
+    AssertTrue('EnvD status label shows Classic',
+      Pos('Classic (MANGOHUD=1)', Helper.GlobalStatusEnvLbl.Caption) > 0);
+
+    AssertTrue('SetGlobalMangoHudMode mgmDisabled', SetGlobalMangoHudMode(mgmDisabled, False, Msg));
+    Helper.RefreshDetectionAndStatus(False, False);
+    AssertTrue('EnvD status label shows Disabled',
+      Pos('Disabled', Helper.GlobalStatusEnvLbl.Caption) > 0);
+  finally
+    if FileExists(EnvFile) then
+      DeleteFile(EnvFile);
+  end;
+end;
+
+function MockGuiNextDBusHook(const AMethod: string; const AArgs: array of string;
+  out AOutPayload: string; out AErrMsg: string): Boolean;
+begin
+  AErrMsg := '';
+  if AMethod = 'get_system' then
+  begin
+    AOutPayload := '{"system":{"GPU0":{"polling":true,"metrics":{"NAME":{"value":"RX 580"},"TEMP":{"value":45,"unit":"C"}}},"HW_STATS":{"metrics":{"PAUSED":{"value":"true"},"DURATION":{"value":4.5,"unit":"s"}}},"SENSORS":{"metrics":{}}}}';
+    Exit(True);
+  end
+  else if AMethod = 'get_clients' then
+  begin
+    AOutPayload := '{"clients":[]}';
+    Exit(True);
+  end
+  else if AMethod = 'get_stats_state' then
+  begin
+    AOutPayload := '{"hud_position":"bottom-left","hardware":{"paused":true,"duration_s":4.5,"total_samples":9,"active_sensors":1,"csv_enabled":true,"csv_active":true,"csv_path":"/tmp/hw.csv","csv_rows":4},"benchmark":{"enabled":true,"paused":false,"frame_csv_enabled":false,"clients":[]}}';
+    Exit(True);
+  end;
+  AOutPayload := '';
+  Result := True;
+end;
+
+function MockGuiSensorListHook(AIncludeUnverified: Boolean;
+  out AStdout: string; out AErrMsg: string): Boolean;
+begin
+  AErrMsg := '';
+  AStdout :=
+    'mangohud-sensors' + #9 + '2' + LineEnding +
+    'hwmon:it8628/temp1' + #9 + 'it8628 temp1' + #9 + 'C' + #9 + 'UNVERIFIED' + #9 + IfThen(AIncludeUnverified, '36.5', '') + #9 + '' + #9 + 'Temperature' + #9 + 'Mainboard' + #9 + 'UNVERIFIED' + #9 + '36500' + #9 + '/sys/class/hwmon/hwmon3/temp1_input' + #9 + '' + #9 + '0.001' + LineEnding;
+  Result := True;
+end;
+
+procedure TGoverlayGuiTests.TestMangoHudNextUnverifiedSensorsStatsCsvHotkeysAndWrap;
+var
+  Helper: TMangoHudNextUiHelper;
+  Dlg: TNextMetricPickerDialog;
+  BuiltCell: TMangoNextCell;
+  i: Integer;
+  SawUnverifiedRow: Boolean;
+begin
+  Helper := TMangoHudNextUiHelper(goverlayform.FMangoNextHelper);
+
+  // Verify WrapSpin inside Metric Picker Dialog
+  Dlg := TNextMetricPickerDialog.Create(goverlayform, GetStaticMangoHudNextMetricCatalog, nil);
+  try
+    Dlg.WrapSpin.Value := 28;
+    BuiltCell := Dlg.BuildResultCell;
+    try
+      AssertEquals('Dialog WrapSpin writes Style.Wrap', 28, BuiltCell.Style.Wrap);
+    finally
+      BuiltCell.Free;
+    end;
+  finally
+    Dlg.Free;
+  end;
+
+  // Verify Overview/Metrics UI option controls sync cleanly to YAML
+  Helper.IncludeUnverifiedCheck.Checked := True;
+  Helper.IncludeUnverifiedStatsCheck.Checked := False;
+  Helper.BenchmarkCheck.Checked := True;
+  Helper.LogHwCsvCheck.Checked := True;
+  Helper.LogFrameCsvCheck.Checked := True;
+  Helper.LogDirEdit.Text := '/tmp/goverlay_next_logs';
+  Helper.HudPositionCombo.ItemIndex := Helper.HudPositionCombo.Items.IndexOf('top-right');
+  Helper.DesktopBlacklistCheck.Checked := True;
+  Helper.AllowlistOnlyCheck.Checked := False;
+  Helper.BlacklistMemo.Lines.Text := 'cachyos-pi';
+  Helper.AllowlistMemo.Lines.Text := 'vkcube';
+  Helper.AliasesMemo.Lines.Text := 'CPU_NAME=i5-6500';
+  Helper.ApplyUiOptionsToConfig;
+
+  AssertTrue('include_unverified_sensors synced to YAML', Pos('include_unverified_sensors: true', Helper.YamlMemo.Text) > 0);
+  AssertTrue('log_hardware_csv synced to YAML', Pos('log_hardware_csv: true', Helper.YamlMemo.Text) > 0);
+  AssertTrue('hud_position synced to YAML', Pos('hud_position: top-right', Helper.YamlMemo.Text) > 0);
+  AssertTrue('aliases synced to YAML', Pos('CPU_NAME: i5-6500', Helper.YamlMemo.Text) > 0);
+
+  // Verify live D-Bus + sensor discovery gating in UI
+  NextDBusCallHook := @MockGuiNextDBusHook;
+  NextRunSensorListHook := @MockGuiSensorListHook;
+  try
+    Helper.RefreshLiveDBusData;
+    AssertTrue('StatsStateLbl displays live paused state & position',
+      (Pos('Pos=bottom-left', Helper.StatsStateLbl.Caption) > 0) and
+      (Pos('paused=true', Helper.StatsStateLbl.Caption) > 0));
+
+    SawUnverifiedRow := False;
+    for i := 1 to Helper.MetricGrid.RowCount - 1 do
+      if Pos('it8628 temp1 [UNVERIFIED]', Helper.MetricGrid.Cells[0, i]) > 0 then
+        SawUnverifiedRow := True;
+    AssertTrue('MetricGrid displays [UNVERIFIED] sensor when opt-in checked', SawUnverifiedRow);
+  finally
+    NextDBusCallHook := nil;
+    NextRunSensorListHook := nil;
+    Helper.IncludeUnverifiedCheck.Checked := False;
+    Helper.ApplyUiOptionsToConfig;
   end;
 end;
 

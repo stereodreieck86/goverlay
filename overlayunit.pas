@@ -18,7 +18,8 @@ uses
   qtwidgets, fpreadjpeg, configmanager, IntfGraphics, GraphType, FPImage, Grids,
   configkeys, configfile, uihelpers, apputils, overlay_config, overlay_utils,
   goverlay_strings, toggle_switch,
-  floating_dock, finish_dialog, floating_overlay, pasplot_form, first_run_dialog;
+  floating_dock, finish_dialog, floating_overlay, pasplot_form, first_run_dialog,
+  mangohud_next_detect;
 
 
 
@@ -1359,6 +1360,8 @@ type
   public
     FLosslessScalingHelper: TObject;
     FReshadeHelper: TObject;
+    FMangoNextHelper: TObject;
+    FMangoNextTabSheet: TTabSheet;
     FMangoHudMissingBanner: TPanel;
     FVkBasaltMissingBanner: TPanel;
     FReshadeMissingBanner:  TPanel;
@@ -1383,6 +1386,8 @@ type
     FMockDlssNrModelReady: Integer; // -1 = real detection, 0 = mock missing, 1 = mock ready
     property SplashForm: TForm read FSplashForm;
     property SplashBrandingImage: TImage read FSplashBrandingImage;
+    procedure ReflowNextTab(AContentW, AContentH: Integer);
+    procedure MangoNextBackendChanged(ABackend: TMangoHudBackend);
     procedure RuntimeProfileMenuItemClick(Sender: TObject);
     procedure LoadRuntimeProfileConfig;
     procedure SaveRuntimeProfileConfig;
@@ -1770,7 +1775,7 @@ function IsProcessRunningPure(const ProcName: string): Boolean;
 implementation
 
 uses
-  xlib, x, tweaks_md3, games_tab, vkbasalt_tab, mangohud_ui, goverlay_system, optiscaler_tab, home_tab, sidebar_nav, changelogunit, lossless_scaling_tab, lsfg_migration_dialog, notificationunit, reshade_tab
+  xlib, x, tweaks_md3, games_tab, vkbasalt_tab, mangohud_ui, goverlay_system, optiscaler_tab, home_tab, sidebar_nav, changelogunit, lossless_scaling_tab, lsfg_migration_dialog, notificationunit, reshade_tab, mangohud_next_activation, mangohud_next_ui
   {$IFDEF LCLqt6}
   , qtobjects
   {$ENDIF}
@@ -1961,6 +1966,7 @@ performanceTabSheet.TabVisible:=false;
 metricsTabSheet.TabVisible:=false;
 extrasTabSheet.TabVisible:=false;
 if Assigned(benchmarksTabSheet) then benchmarksTabSheet.TabVisible:=false;
+if Assigned(FMangoNextTabSheet) then FMangoNextTabSheet.TabVisible:=false;
 vkbasalttabsheet.TabVisible:=false; //disable vkbasalt tab
 if Assigned(reshadeTabSheet) then reshadeTabSheet.TabVisible:=false; //disable reshade tab
 vksumiTabSheet.TabVisible:=false;   //disable vksumi tab
@@ -2069,7 +2075,7 @@ begin
   metricsTabSheet.TabVisible:=false;
   extrasTabSheet.TabVisible:=false;
   if Assigned(benchmarksTabSheet) then benchmarksTabSheet.TabVisible:=false;
-if Assigned(benchmarksTabSheet) then benchmarksTabSheet.TabVisible:=false;
+  if Assigned(FMangoNextTabSheet) then FMangoNextTabSheet.TabVisible:=false;
   optiscalertabsheet.TabVisible:=false;
   losslessScalingTabSheet.TabVisible:=false;
   tweakstabsheet.TabVisible:=false;
@@ -3309,6 +3315,7 @@ begin
   FreeAndNil(FGamesHelper);
   FreeAndNil(FBasaltHelper);
   FreeAndNil(FMangoHelper);
+  FreeAndNil(FMangoNextHelper);
   if Assigned(FCachedMissingDeps) then
     FreeAndNil(FCachedMissingDeps);
   ExecuteGUICommand('killall pascube');
@@ -4285,6 +4292,14 @@ begin
   // Initialize Home tab
   InitHomeTab;
 
+  // Initialize MangoHud-next (YAML + D-Bus) tab and Classic/Next switcher
+  FMangoNextHelper := TMangoHudNextUiHelper.Create(Self);
+  TMangoHudNextUiHelper(FMangoNextHelper).InitNextTab(goverlayPageControl, extrasTabSheet);
+  FMangoNextTabSheet := TMangoHudNextUiHelper(FMangoNextHelper).NextTabSheet;
+  TMangoHudNextUiHelper(FMangoNextHelper).BuildBackendPillInPresets(FPresetsWrapper, 829 - 232, 8);
+  TMangoHudNextUiHelper(FMangoNextHelper).OnBackendChanged := @MangoNextBackendChanged;
+  TMangoHudNextUiHelper(FMangoNextHelper).OnPreviewRequest := @PreviewBtnClick;
+
   // Enable keyboard shortcuts
   Self.KeyPreview := True;
   Self.OnKeyDown  := @FormKeyDown;
@@ -4302,6 +4317,8 @@ begin
 
   // Apply per-control theme overrides for dynamically created controls
   ApplyCustomEnvTheme;
+  if Assigned(FMangoNextHelper) then
+    TMangoHudNextUiHelper(FMangoNextHelper).UpdateTheme;
 
   themeMenuItem.Visible := False;
 
@@ -5239,8 +5256,9 @@ begin
   if FMockMangoHudInstalled = 0 then Exit(False);
   if FMockMangoHudInstalled = 1 then Exit(True);
   Missing := GetCachedMissingDeps;
-  Result := (Missing.IndexOf(DEP_MANGOHUD) < 0) and
-            (Missing.IndexOf(DEP_MANGOHUD_RUNTIME) < 0);
+  Result := ((Missing.IndexOf(DEP_MANGOHUD) < 0) and
+             (Missing.IndexOf(DEP_MANGOHUD_RUNTIME) < 0)) or
+            DetectMangoHudNext(False, False).NextInstalled;
 end;
 
 function Tgoverlayform.IsVkBasaltInstalled: Boolean;
@@ -5627,7 +5645,8 @@ begin
                    (goverlayPageControl.ActivePage = visualTabSheet) or
                    (goverlayPageControl.ActivePage = performanceTabSheet) or
                    (goverlayPageControl.ActivePage = metricsTabSheet) or
-                   (goverlayPageControl.ActivePage = extrasTabSheet);
+                   (goverlayPageControl.ActivePage = extrasTabSheet) or
+                   (Assigned(FMangoNextTabSheet) and (goverlayPageControl.ActivePage = FMangoNextTabSheet));
   
   // Show the menu item only on MangoHud tabs
   // Also hide it if running in Flatpak as per user request (might change in future)
@@ -5718,6 +5737,10 @@ begin
     TLosslessScalingTabHelper(FLosslessScalingHelper).ApplyThemeStyles;
     TLosslessScalingTabHelper(FLosslessScalingHelper).UpdateDllStatus;
   end;
+
+  // Update MangoHud-next tab & visual layout editor theme (including after FormShow GlobalSS)
+  if Assigned(FMangoNextHelper) then
+    TMangoHudNextUiHelper(FMangoNextHelper).UpdateTheme;
 
   // Apply modern scrollbar stylesheet to dynamic tab scrollboxes and standalone scrollbars
   if Assigned(FGamesScrollBox)  then ApplyModernScrollBarStylesheet(FGamesScrollBox);
@@ -5945,6 +5968,8 @@ begin
   tweakstabsheet.TabVisible:=false;
   if Assigned(launchArgsTabSheet) then
     launchArgsTabSheet.TabVisible:=false;
+  if Assigned(FMangoNextTabSheet) then
+    FMangoNextTabSheet.TabVisible:=false;
 
   gamesTabSheet.TabVisible:=true;
   goverlayPageControl.ActivePage:=gamesTabSheet;
@@ -5967,6 +5992,7 @@ end;
 procedure Tgoverlayform.mangohudLabelClick(Sender: TObject);
 var
   GameCfgDir: string;
+  IsNextBackend: Boolean;
 begin
   DbgLog('>> mangohudLabelClick BEGIN');
 
@@ -5983,13 +6009,17 @@ begin
 
   SetNavActive(1);
 
+  IsNextBackend := Assigned(FMangoNextHelper) and
+    (TMangoHudNextUiHelper(FMangoNextHelper).Backend = mhbNext);
+
 //Enable goverlay tabs
 goverlayPageControl.ShowTabs:=true;
-presetTabSheet.TabVisible:=true;
-visualTabSheet.TabVisible:=true;
-performanceTabSheet.TabVisible:=true;
-metricsTabSheet.TabVisible:=true;
-extrasTabSheet.TabVisible:=true;
+presetTabSheet.TabVisible:=not IsNextBackend;
+visualTabSheet.TabVisible:=not IsNextBackend;
+performanceTabSheet.TabVisible:=not IsNextBackend;
+metricsTabSheet.TabVisible:=not IsNextBackend;
+extrasTabSheet.TabVisible:=not IsNextBackend;
+if Assigned(FMangoNextTabSheet) then FMangoNextTabSheet.TabVisible:=true;
 if Assigned(benchmarksTabSheet) then benchmarksTabSheet.TabVisible:=true;
 
 vkbasalttabsheet.TabVisible:=false; //disable vkbasalt tab
@@ -6002,7 +6032,14 @@ if Assigned(launchArgsTabSheet) then launchArgsTabSheet.TabVisible:=false;
 gamesTabSheet.TabVisible:=false; //disable games tab
 FHomeTabSheet.TabVisible:=false; //hide home tab when switching to mangohud
 
-goverlayPageControl.ActivePage:=presetTabsheet;
+if IsNextBackend and Assigned(FMangoNextTabSheet) then
+begin
+  goverlayPageControl.ActivePage:=FMangoNextTabSheet;
+  TMangoHudNextUiHelper(FMangoNextHelper).RefreshDetectionAndStatus(False, False);
+  ReflowNextTab(Max(1, Self.ClientWidth - goverlayPaintBox.Width), Max(1, Self.ClientHeight));
+end
+else
+  goverlayPageControl.ActivePage:=presetTabsheet;
 
 //Hide notification messages
 notificationLabel.Visible:=false;
@@ -6615,6 +6652,7 @@ begin
   metricsTabSheet.TabVisible := False;
   extrasTabSheet.TabVisible := False;
   if Assigned(benchmarksTabSheet) then benchmarksTabSheet.TabVisible := False;
+  if Assigned(FMangoNextTabSheet) then FMangoNextTabSheet.TabVisible := False;
   vkbasalttabsheet.TabVisible := False;
   if Assigned(reshadeTabSheet) then
     reshadeTabSheet.TabVisible := False;
@@ -8395,6 +8433,8 @@ begin
 
   // Apply per-control theme overrides for dynamically created controls
   ApplyCustomEnvTheme;
+  if Assigned(FMangoNextHelper) then
+    TMangoHudNextUiHelper(FMangoNextHelper).UpdateTheme;
 
   // Re-apply transparent Qt stylesheet to status bar (theme change overrides it)
   TQtWidget(statusBar.Handle).StyleSheet :=
@@ -8582,6 +8622,7 @@ procedure Tgoverlayform.globalenableMenuItemClick(Sender: TObject);
 var
   DialogResult: Integer;
   IsCurrentlyEnabled: Boolean;
+  ModeMsg: string;
 begin
   try
     // Check current state
@@ -8605,10 +8646,16 @@ begin
         Exit;
       end;
       
-      // User clicked Yes, enable MangoHud globally
-      EnableMangoHudGlobally();
+      // User clicked Yes, enable MangoHud globally (mutually exclusive)
+      if Assigned(FMangoNextHelper) and
+         (TMangoHudNextUiHelper(FMangoNextHelper).Backend = mhbNext) then
+        SetGlobalMangoHudMode(mgmNext, True, ModeMsg)
+      else
+        SetGlobalMangoHudMode(mgmClassic, True, ModeMsg);
       globalenableMenuItem.Checked := True;
-      
+      if Assigned(FMangoNextHelper) then
+        TMangoHudNextUiHelper(FMangoNextHelper).RefreshDetectionAndStatus(False, True);
+
       // Remove MANGOHUD=1 from fgmod to prevent double HUD loading
       RemoveMangoHudFromFGMod();
       
@@ -8633,9 +8680,11 @@ begin
     else
     begin
       // Disable MangoHud globally (no warning needed)
-      DisableMangoHudGlobally();
+      SetGlobalMangoHudMode(mgmDisabled, True, ModeMsg);
       globalenableMenuItem.Checked := False;
-      
+      if Assigned(FMangoNextHelper) then
+        TMangoHudNextUiHelper(FMangoNextHelper).RefreshDetectionAndStatus(False, True);
+
       // Update UI visibility
       UpdateGlobalEnableMenuItemVisibility();
       
@@ -8960,6 +9009,7 @@ procedure Tgoverlayform.WireAutoSaveEvents;
     Ctrl: TControl;
   begin
     if AWinCtrl = nil then Exit;
+    if Assigned(FMangoNextTabSheet) and (AWinCtrl = FMangoNextTabSheet) then Exit;
     for i := 0 to AWinCtrl.ControlCount - 1 do
     begin
       Ctrl := AWinCtrl.Controls[i];
@@ -9176,6 +9226,7 @@ begin
   ReflowLosslessScalingTab(ContentW);
   ReflowVkBasaltTab(ContentW);
   ReflowVkSumiTab(ContentW);
+  ReflowNextTab(ContentW, ContentH);
 
   if FGamesLoaded then
     ReflowGamesGrid;
@@ -9861,6 +9912,16 @@ begin
     metricsTabSheetShow(nil)
   else if goverlayPageControl.ActivePage = extrasTabSheet then
     extrasTabSheetShow(nil)
+  else if Assigned(FMangoNextTabSheet) and (goverlayPageControl.ActivePage = FMangoNextTabSheet) then
+  begin
+    if Assigned(FFADock) then FFADock.UpdateForTab(True, True, False);
+    UpdateGlobalEnableMenuItemVisibility;
+    if Assigned(FMangoNextHelper) then
+    begin
+      TMangoHudNextUiHelper(FMangoNextHelper).RefreshDetectionAndStatus(False, False);
+      ReflowNextTab(Max(1, Self.ClientWidth - goverlayPaintBox.Width), Max(1, Self.ClientHeight));
+    end;
+  end
   else if Assigned(benchmarksTabSheet) and (goverlayPageControl.ActivePage = benchmarksTabSheet) then
   begin
     if Assigned(FFADock) then
@@ -10993,9 +11054,26 @@ end;
 function Tgoverlayform.GetMangoHudLaunchEnv: string;
 begin
   if not FNavToolEnabled[0] then
-    Result := 'MANGOHUD=0 DISABLE_MANGOHUD=1 '  // Explicitly suppress MangoHud layer
+    Result := 'MANGOHUD=0 MANGOHUD_NEXT=0 DISABLE_MANGOHUD=1 '  // Explicitly suppress MangoHud layers
+  else if Assigned(FMangoNextHelper) and (TMangoHudNextUiHelper(FMangoNextHelper).Backend = mhbNext) then
+    Result := 'MANGOHUD_NEXT=1 MANGOHUD=0 '
   else
     Result := GetMangoHudConfigEnvPrefix + 'MANGOHUD=1 ';
+end;
+
+procedure Tgoverlayform.ReflowNextTab(AContentW, AContentH: Integer);
+begin
+  if Assigned(FMangoNextHelper) then
+    TMangoHudNextUiHelper(FMangoNextHelper).Reflow(AContentW, AContentH);
+end;
+
+procedure Tgoverlayform.MangoNextBackendChanged(ABackend: TMangoHudBackend);
+begin
+  if FNavActive = 1 then
+    mangohudLabelClick(nil)
+  else
+    UpdateGlobalEnableMenuItemVisibility;
+  globalenableMenuItem.Checked := IsMangoHudGloballyEnabled();
 end;
 
 // Returns VKBASALT_CONFIG_FILE + ENABLE_VKBASALT=1 only when vkBasalt is enabled.
