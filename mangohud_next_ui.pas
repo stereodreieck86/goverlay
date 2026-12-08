@@ -285,6 +285,7 @@ type
     procedure Reflow(AContentW, AContentH: Integer);
 
     property Backend: TMangoHudBackend read FBackend;
+    property Config: TMangoHudNextConfig read FConfig;
     property NextTabSheet: TTabSheet read FMangoNextTabSheet;
     property SubPageControl: TPageControl read FSubPageControl;
     property LayoutEditor: TNextLayoutEditorPanel read FLayoutEditor;

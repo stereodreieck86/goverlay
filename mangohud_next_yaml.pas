@@ -264,6 +264,22 @@ type
     HasHotkeyPauseStats: Boolean;
     HotkeyReloadCfg: string;
     HasHotkeyReloadCfg: Boolean;
+    MarginX: Integer;
+    HasMarginX: Boolean;
+    MarginY: Integer;
+    HasMarginY: Boolean;
+    BlockSpacing: Integer;
+    HasBlockSpacing: Boolean;
+    BlockArrangement: string;
+    HasBlockArrangement: Boolean;
+    ShowHardwareBlock: Boolean;
+    HasShowHardwareBlock: Boolean;
+    ShowLiveBlock: Boolean;
+    HasShowLiveBlock: Boolean;
+    HardwareFontSize: Integer;
+    HasHardwareFontSize: Boolean;
+    LiveFontSize: Integer;
+    HasLiveFontSize: Boolean;
     Aliases: TStringList; // Key=Value pairs from options.aliases
     HasAliases: Boolean;
     // Future upstream PR #2229 hook (preserved cleanly if present)
@@ -857,6 +873,14 @@ begin
   Options.HotkeyToggleLogging := 'Ctrl+Shift+F12';
   Options.HotkeyResetStats := 'Ctrl+Shift+F11';
   Options.HotkeyPauseStats := 'Ctrl+Shift+F10';
+  Options.MarginX := 10;
+  Options.MarginY := 10;
+  Options.BlockSpacing := 12;
+  Options.BlockArrangement := 'horizontal';
+  Options.ShowHardwareBlock := True;
+  Options.ShowLiveBlock := True;
+  Options.HardwareFontSize := 0;
+  Options.LiveFontSize := 0;
   Windows := TFPList.Create;
   RootAst := nil;
   ParseWarnings := TStringList.Create;
@@ -950,6 +974,22 @@ begin
   Options.HotkeyPauseStats := 'Ctrl+Shift+F10';
   Options.HasHotkeyReloadCfg := False;
   Options.HotkeyReloadCfg := '';
+  Options.HasMarginX := False;
+  Options.MarginX := 10;
+  Options.HasMarginY := False;
+  Options.MarginY := 10;
+  Options.HasBlockSpacing := False;
+  Options.BlockSpacing := 12;
+  Options.HasBlockArrangement := False;
+  Options.BlockArrangement := 'horizontal';
+  Options.HasShowHardwareBlock := False;
+  Options.ShowHardwareBlock := True;
+  Options.HasShowLiveBlock := False;
+  Options.ShowLiveBlock := True;
+  Options.HasHardwareFontSize := False;
+  Options.HardwareFontSize := 0;
+  Options.HasLiveFontSize := False;
+  Options.LiveFontSize := 0;
   Options.HasAliases := False;
   Options.HasCpuCustomTempSensor := False;
   Options.CpuCustomTempSensor := '';
@@ -3037,6 +3077,60 @@ begin
       AConfig.Options.HasHotkeyReloadCfg := True;
       AConfig.Options.HotkeyReloadCfg := N.AsString('');
     end;
+    N := Opts.FindKey('margin_x');
+    if N = nil then N := Opts.FindKey('offset_x');
+    if N <> nil then
+    begin
+      AConfig.Options.HasMarginX := True;
+      AConfig.Options.MarginX := N.AsInt(10);
+    end;
+    N := Opts.FindKey('margin_y');
+    if N = nil then N := Opts.FindKey('offset_y');
+    if N <> nil then
+    begin
+      AConfig.Options.HasMarginY := True;
+      AConfig.Options.MarginY := N.AsInt(10);
+    end;
+    N := Opts.FindKey('block_spacing');
+    if N = nil then N := Opts.FindKey('hud_spacing');
+    if N <> nil then
+    begin
+      AConfig.Options.HasBlockSpacing := True;
+      AConfig.Options.BlockSpacing := N.AsInt(12);
+    end;
+    N := Opts.FindKey('block_arrangement');
+    if N = nil then N := Opts.FindKey('hud_arrangement');
+    if N <> nil then
+    begin
+      AConfig.Options.HasBlockArrangement := True;
+      AConfig.Options.BlockArrangement := N.AsString('horizontal');
+    end;
+    N := Opts.FindKey('show_hardware_block');
+    if N = nil then N := Opts.FindKey('hardware_block');
+    if N <> nil then
+    begin
+      AConfig.Options.HasShowHardwareBlock := True;
+      AConfig.Options.ShowHardwareBlock := N.AsBool(True);
+    end;
+    N := Opts.FindKey('show_live_block');
+    if N = nil then N := Opts.FindKey('live_block');
+    if N <> nil then
+    begin
+      AConfig.Options.HasShowLiveBlock := True;
+      AConfig.Options.ShowLiveBlock := N.AsBool(True);
+    end;
+    N := Opts.FindKey('hardware_font_size');
+    if N <> nil then
+    begin
+      AConfig.Options.HasHardwareFontSize := True;
+      AConfig.Options.HardwareFontSize := N.AsInt(0);
+    end;
+    N := Opts.FindKey('live_font_size');
+    if N <> nil then
+    begin
+      AConfig.Options.HasLiveFontSize := True;
+      AConfig.Options.LiveFontSize := N.AsInt(0);
+    end;
     Blk := Opts.FindKey('aliases');
     if (Blk <> nil) and (Blk.Kind = ynkMapping) then
     begin
@@ -3572,6 +3666,46 @@ begin
     end
     else
       Opts.DeleteKey('hotkey_toggle_hud_position');
+
+    if AConfig.Options.HasMarginX then
+      Opts.SetKey('margin_x', MakeScalarNode(ynkInt, IntToStr(AConfig.Options.MarginX)))
+    else
+      Opts.DeleteKey('margin_x');
+
+    if AConfig.Options.HasMarginY then
+      Opts.SetKey('margin_y', MakeScalarNode(ynkInt, IntToStr(AConfig.Options.MarginY)))
+    else
+      Opts.DeleteKey('margin_y');
+
+    if AConfig.Options.HasBlockSpacing then
+      Opts.SetKey('block_spacing', MakeScalarNode(ynkInt, IntToStr(AConfig.Options.BlockSpacing)))
+    else
+      Opts.DeleteKey('block_spacing');
+
+    if AConfig.Options.HasBlockArrangement then
+      Opts.SetKey('block_arrangement', MakeScalarNode(ynkString, AConfig.Options.BlockArrangement))
+    else
+      Opts.DeleteKey('block_arrangement');
+
+    if AConfig.Options.HasShowHardwareBlock then
+      Opts.SetKey('show_hardware_block', MakeScalarNode(ynkBool, IfThen(AConfig.Options.ShowHardwareBlock, 'true', 'false')))
+    else
+      Opts.DeleteKey('show_hardware_block');
+
+    if AConfig.Options.HasShowLiveBlock then
+      Opts.SetKey('show_live_block', MakeScalarNode(ynkBool, IfThen(AConfig.Options.ShowLiveBlock, 'true', 'false')))
+    else
+      Opts.DeleteKey('show_live_block');
+
+    if AConfig.Options.HasHardwareFontSize then
+      Opts.SetKey('hardware_font_size', MakeScalarNode(ynkInt, IntToStr(AConfig.Options.HardwareFontSize)))
+    else
+      Opts.DeleteKey('hardware_font_size');
+
+    if AConfig.Options.HasLiveFontSize then
+      Opts.SetKey('live_font_size', MakeScalarNode(ynkInt, IntToStr(AConfig.Options.LiveFontSize)))
+    else
+      Opts.DeleteKey('live_font_size');
 
     if AConfig.Options.HasHotkeyToggleLogging then
     begin

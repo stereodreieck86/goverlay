@@ -8,6 +8,7 @@ uses
   Classes, SysUtils, process, Forms, Controls, Graphics, Dialogs, ExtCtrls, Math,
   StdCtrls, Buttons, Menus, LCLtype, Types, Grids, Spin,
   themeunit, constants, hintsunit, apputils, overlayunit, overlay_config, systemdetector, ComCtrls, overlay_utils,
+  mangohud_next_detect, mangohud_next_yaml, mangohud_next_ui,
   {$IFDEF LCLqt6}
   qt6,
   qtobjects,
@@ -50,6 +51,7 @@ type
     FVisHoverAnchor: Integer;
     FframetimetypeLbl: TLabel;
     FFpsPresetLbl: TLabel;
+    FMangoNextUi: TMangoHudNextUiHelper;
     // When True, the active MangoHud config is the fps_only preset.
     // Any user control interaction (GenericControlChange/Click) clears this.
     FFpsOnly: Boolean;
@@ -146,6 +148,7 @@ type
 
     constructor Create(AForm: Tgoverlayform);
     destructor Destroy; override;
+    property MangoNextUi: TMangoHudNextUiHelper read FMangoNextUi write FMangoNextUi;
     procedure BuildPresetsWrapper;
     procedure ShowCustomConfigMenu;
     function  FindPresetCard(ASender: TObject): TPanel;
@@ -2101,12 +2104,14 @@ const
   ChipH     = 18;
 var
   PB: TPaintBox;
-  IsLight: Boolean;
+  IsLight, IsVert, ShowHw, ShowLive: Boolean;
   BzW, BzH, BzL, BzT, BzR, BzB: Integer;
   ScrnL, ScrnT, ScrnR, ScrnB: Integer;
   CellW, CellH, PX, PY, i: Integer;
   NeckW, FootW, NeckH, FootH, NeckL, FootL, StandTop: Integer;
   Active, ChipL, ChipT, TH: Integer;
+  ChipL1, ChipT1, ChipW1, ChipH1: Integer;
+  ChipL2, ChipT2, ChipW2, ChipH2: Integer;
   BezelClr, BezelBorder, ScreenClr, ScreenBorder: TColor;
   AccentClr, ChipBg, ChipText, PinClr: TColor;
 begin
@@ -2202,40 +2207,131 @@ begin
   // Live mini-HUD preview chip at the active anchor.
   if (CellW > ChipW + 8) and (CellH > ChipH + 6) then
   begin
-    case AnchorCol[Active] of
-      0: ChipL := ScrnL + 3;
-      1: ChipL := (ScrnL + ScrnR - ChipW) div 2;
+    if FMangoNextUi <> nil then
+    begin
+      // Draw 2-block mirrored layout preview for MangoHud-next
+      ChipW1 := 52; ChipH1 := 22;
+      ChipW2 := 42; ChipH2 := 18;
+      IsVert := (FMangoNextUi.Config <> nil) and
+        SameText(FMangoNextUi.Config.Options.BlockArrangement, 'vertical');
+      ShowHw := (FMangoNextUi.Config = nil) or
+        (not FMangoNextUi.Config.Options.HasShowHardwareBlock) or FMangoNextUi.Config.Options.ShowHardwareBlock;
+      ShowLive := (FMangoNextUi.Config = nil) or
+        (not FMangoNextUi.Config.Options.HasShowLiveBlock) or FMangoNextUi.Config.Options.ShowLiveBlock;
+
+      if IsVert then
+      begin
+        case Active of
+          2: begin // Top Right
+            ChipL1 := ScrnR - ChipW1 - 3; ChipT1 := ScrnT + 3;
+            ChipL2 := ScrnR - ChipW2 - 3; ChipT2 := ScrnT + 3 + ChipH1 + 4;
+          end;
+          5: begin // Bottom Left
+            ChipL1 := ScrnL + 3; ChipT1 := ScrnB - ChipH1 - 3;
+            ChipL2 := ScrnL + 3; ChipT2 := ScrnB - ChipH1 - 3 - 4 - ChipH2;
+          end;
+          7: begin // Bottom Right
+            ChipL1 := ScrnR - ChipW1 - 3; ChipT1 := ScrnB - ChipH1 - 3;
+            ChipL2 := ScrnR - ChipW2 - 3; ChipT2 := ScrnB - ChipH1 - 3 - 4 - ChipH2;
+          end;
+        else // Top Left
+          ChipL1 := ScrnL + 3; ChipT1 := ScrnT + 3;
+          ChipL2 := ScrnL + 3; ChipT2 := ScrnT + 3 + ChipH1 + 4;
+        end;
+      end
+      else // Horizontal (Standard)
+      begin
+        case Active of
+          2: begin // Top Right
+            ChipL1 := ScrnR - ChipW1 - 3; ChipT1 := ScrnT + 3;
+            ChipL2 := ScrnR - ChipW1 - 3 - 4 - ChipW2; ChipT2 := ScrnT + 3;
+          end;
+          5: begin // Bottom Left
+            ChipL1 := ScrnL + 3; ChipT1 := ScrnB - ChipH1 - 3;
+            ChipL2 := ScrnL + 3 + ChipW1 + 4; ChipT2 := ScrnB - ChipH2 - 3;
+          end;
+          7: begin // Bottom Right
+            ChipL1 := ScrnR - ChipW1 - 3; ChipT1 := ScrnB - ChipH1 - 3;
+            ChipL2 := ScrnR - ChipW1 - 3 - 4 - ChipW2; ChipT2 := ScrnB - ChipH2 - 3;
+          end;
+        else // Top Left
+          ChipL1 := ScrnL + 3; ChipT1 := ScrnT + 3;
+          ChipL2 := ScrnL + 3 + ChipW1 + 4; ChipT2 := ScrnT + 3;
+        end;
+      end;
+
+      PB.Canvas.Font.Name  := 'Noto Sans';
+      PB.Canvas.Font.Size  := 6;
+      PB.Canvas.Font.Style := [fsBold];
+
+      // Draw Hardware Block if enabled
+      if ShowHw then
+      begin
+        PB.Canvas.Brush.Color := ChipBg;
+        PB.Canvas.Pen.Color   := AccentClr;
+        PB.Canvas.Pen.Style   := psSolid;
+        PB.Canvas.Pen.Width   := 1;
+        PB.Canvas.RoundRect(ChipL1, ChipT1, ChipL1 + ChipW1, ChipT1 + ChipH1, 3, 3);
+        PB.Canvas.Font.Color := ChipText;
+        PB.Canvas.Brush.Style := bsClear;
+        TH := PB.Canvas.TextHeight('HW');
+        PB.Canvas.TextOut(ChipL1 + (ChipW1 - PB.Canvas.TextWidth('HW')) div 2, ChipT1 + (ChipH1 - TH) div 2, 'HW');
+        PB.Canvas.Brush.Style := bsSolid;
+      end;
+
+      // Draw Live Block if enabled
+      if ShowLive then
+      begin
+        PB.Canvas.Brush.Color := ChipBg;
+        PB.Canvas.Pen.Color   := $00E0A000; // Cyan/Blue border
+        PB.Canvas.Pen.Style   := psSolid;
+        PB.Canvas.Pen.Width   := 1;
+        PB.Canvas.RoundRect(ChipL2, ChipT2, ChipL2 + ChipW2, ChipT2 + ChipH2, 3, 3);
+        PB.Canvas.Font.Color := ChipText;
+        PB.Canvas.Brush.Style := bsClear;
+        TH := PB.Canvas.TextHeight('LIVE');
+        PB.Canvas.TextOut(ChipL2 + (ChipW2 - PB.Canvas.TextWidth('LIVE')) div 2, ChipT2 + (ChipH2 - TH) div 2, 'LIVE');
+        PB.Canvas.Brush.Style := bsSolid;
+      end;
+    end
     else
-      ChipL := ScrnR - ChipW - 3;
+    begin
+      // Classic single chip
+      case AnchorCol[Active] of
+        0: ChipL := ScrnL + 3;
+        1: ChipL := (ScrnL + ScrnR - ChipW) div 2;
+      else
+        ChipL := ScrnR - ChipW - 3;
+      end;
+      case AnchorRow[Active] of
+        0: ChipT := ScrnT + 3;
+        1: ChipT := (ScrnT + ScrnB - ChipH) div 2;
+      else
+        ChipT := ScrnB - ChipH - 3;
+      end;
+
+      PB.Canvas.Brush.Color := ChipBg;
+      PB.Canvas.Pen.Color   := AccentClr;
+      PB.Canvas.Pen.Style   := psSolid;
+      PB.Canvas.Pen.Width   := 1;
+      PB.Canvas.RoundRect(ChipL, ChipT, ChipL + ChipW, ChipT + ChipH, 3, 3);
+
+      // Green status dot.
+      PB.Canvas.Pen.Style   := psClear;
+      PB.Canvas.Brush.Color := $0000C000;
+      PB.Canvas.Ellipse(ChipL + 4, ChipT + ChipH div 2 - 2,
+        ChipL + 8, ChipT + ChipH div 2 + 2);
+
+      // 'HUD' label.
+      PB.Canvas.Font.Name  := 'Noto Sans';
+      PB.Canvas.Font.Size  := 7;
+      PB.Canvas.Font.Style := [fsBold];
+      PB.Canvas.Font.Color := ChipText;
+      TH := PB.Canvas.TextHeight('HUD');
+      PB.Canvas.Brush.Style := bsClear;
+      PB.Canvas.TextOut(ChipL + 11, ChipT + (ChipH - TH) div 2, 'HUD');
+      PB.Canvas.Brush.Style := bsSolid;
     end;
-    case AnchorRow[Active] of
-      0: ChipT := ScrnT + 3;
-      1: ChipT := (ScrnT + ScrnB - ChipH) div 2;
-    else
-      ChipT := ScrnB - ChipH - 3;
-    end;
-
-    PB.Canvas.Brush.Color := ChipBg;
-    PB.Canvas.Pen.Color   := AccentClr;
-    PB.Canvas.Pen.Style   := psSolid;
-    PB.Canvas.Pen.Width   := 1;
-    PB.Canvas.RoundRect(ChipL, ChipT, ChipL + ChipW, ChipT + ChipH, 3, 3);
-
-    // Green status dot.
-    PB.Canvas.Pen.Style   := psClear;
-    PB.Canvas.Brush.Color := $0000C000;
-    PB.Canvas.Ellipse(ChipL + 4, ChipT + ChipH div 2 - 2,
-      ChipL + 8, ChipT + ChipH div 2 + 2);
-
-    // 'HUD' label.
-    PB.Canvas.Font.Name  := 'Noto Sans';
-    PB.Canvas.Font.Size  := 7;
-    PB.Canvas.Font.Style := [fsBold];
-    PB.Canvas.Font.Color := ChipText;
-    TH := PB.Canvas.TextHeight('HUD');
-    PB.Canvas.Brush.Style := bsClear;
-    PB.Canvas.TextOut(ChipL + 11, ChipT + (ChipH - TH) div 2, 'HUD');
-    PB.Canvas.Brush.Style := bsSolid;
   end;
 end;
 

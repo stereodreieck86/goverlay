@@ -335,6 +335,7 @@ type
     procedure TestIconCatalogCoverage;
     procedure TestNewYamlOptionsWrapAliasesHotkeysCsvFilter;
     procedure TestSensorCatalogTsvAndUnverifiedOptIn;
+    procedure TestPositioningOptionsAndFourCornersYamlRoundTrip;
   end;
 
 implementation
@@ -10521,6 +10522,61 @@ begin
     AssertTrue('Unverified it8628 exposed with UNVERIFIED badge when opt-in=true', SawIt8628OptIn);
   finally
     NextRunSensorListHook := nil;
+  end;
+end;
+
+procedure TMangoHudNextLogicTests.TestPositioningOptionsAndFourCornersYamlRoundTrip;
+var
+  Yml, OutYml: string;
+  Cfg: TMangoHudNextConfig;
+  Errs: TStringList;
+begin
+  Yml :=
+    'options:' + LineEnding +
+    '  hud_position: top-right' + LineEnding +
+    '  margin_x: 15' + LineEnding +
+    '  margin_y: 20' + LineEnding +
+    '  block_spacing: 16' + LineEnding +
+    '  block_arrangement: vertical' + LineEnding +
+    '  show_hardware_block: true' + LineEnding +
+    '  show_live_block: false' + LineEnding +
+    '  hardware_font_size: 28' + LineEnding +
+    '  live_font_size: 18' + LineEnding +
+    '  hotkey_toggle_hud_position: Shift_R+F11' + LineEnding +
+    'hud:' + LineEnding +
+    '  windows:' + LineEnding +
+    '    - table:' + LineEnding +
+    '        cols: 2' + LineEnding +
+    '        rows:' + LineEnding +
+    '          - - text: GPU' + LineEnding +
+    '            - value: [GPU, 0, LOAD]' + LineEnding;
+
+  AssertTrue('Parse YAML with positioning options', ParseMangoHudNextYaml(Yml, Cfg, Errs));
+  try
+    AssertEquals('hud_position parsed', 'top-right', Cfg.Options.HudPosition);
+    AssertTrue('HasMarginX', Cfg.Options.HasMarginX);
+    AssertEquals('MarginX', 15, Cfg.Options.MarginX);
+    AssertTrue('HasMarginY', Cfg.Options.HasMarginY);
+    AssertEquals('MarginY', 20, Cfg.Options.MarginY);
+    AssertTrue('HasBlockSpacing', Cfg.Options.HasBlockSpacing);
+    AssertEquals('BlockSpacing', 16, Cfg.Options.BlockSpacing);
+    AssertTrue('HasBlockArrangement', Cfg.Options.HasBlockArrangement);
+    AssertEquals('BlockArrangement', 'vertical', Cfg.Options.BlockArrangement);
+    AssertTrue('ShowHardwareBlock', Cfg.Options.ShowHardwareBlock);
+    AssertFalse('ShowLiveBlock', Cfg.Options.ShowLiveBlock);
+    AssertEquals('HardwareFontSize', 28, Cfg.Options.HardwareFontSize);
+    AssertEquals('LiveFontSize', 18, Cfg.Options.LiveFontSize);
+    AssertEquals('HotkeyToggleHudPosition', 'Shift_R+F11', Cfg.Options.HotkeyToggleHudPosition);
+
+    OutYml := EmitMangoHudNextYaml(Cfg);
+    AssertTrue('hud_position in emitted YAML', Pos('hud_position: top-right', OutYml) > 0);
+    AssertTrue('margin_x in emitted YAML', Pos('margin_x: 15', OutYml) > 0);
+    AssertTrue('margin_y in emitted YAML', Pos('margin_y: 20', OutYml) > 0);
+    AssertTrue('block_spacing in emitted YAML', Pos('block_spacing: 16', OutYml) > 0);
+    AssertTrue('block_arrangement in emitted YAML', Pos('block_arrangement: vertical', OutYml) > 0);
+  finally
+    Errs.Free;
+    Cfg.Free;
   end;
 end;
 
